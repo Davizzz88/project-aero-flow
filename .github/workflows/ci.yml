@@ -31,7 +31,11 @@ jobs:
           version: "0.13.13"
           python-version: "3.14"
           enable-cache: true
-          cache-dependency-glob: uv.lock
+          # The test matrix installs all dependencies once per OS.
+          save-cache: ${{ github.job == 'tests' }}
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
       - &sync
         name: Install locked dependencies
         run: uv sync --locked

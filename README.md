@@ -1,6 +1,9 @@
 <p align="center"><img src="docs/assets/banner.svg" alt="AeroFlow Intelligence · US flight analytics · July to September 2026 · 1,810,625 records, 12 airlines and 6,263 routes" width="100%"></p>
 
-<p align="center"><img src="docs/assets/stack.svg" alt="Python 3.14 · FastAPI · DuckDB · SQLite · Apache Parquet" width="585"></p>
+<p align="center">
+  <img src="docs/assets/stack.svg" alt="Python 3.14 · FastAPI · DuckDB · SQLite · Apache Parquet" width="585">
+  <a href="https://github.com/Davizzz88/project-aero-flow/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush"><img src="https://github.com/Davizzz88/project-aero-flow/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI status on main"></a>
+</p>
 
 <p align="center"><strong>English</strong> &nbsp;·&nbsp; <a href="README.pt-BR.md">Português (Brasil)</a></p>
 
@@ -86,6 +89,7 @@ src/aeroflow/
 | Upload files, monitor jobs or query batches | [REST API](docs/api.md) |
 | Interpret rates, exclusions, quantiles and rankings | [Gold analytical contract](docs/gold-contract.md) |
 | Reproduce the three-month audit | [Quarterly validation](docs/multi-month-validation.md) |
+| Reproduce checks and investigate failures | [Continuous integration](docs/ci.md) |
 
 > [!IMPORTANT]
 > The [local API](docs/api.md#process-files-locally) is for one user and has no authentication.
@@ -93,20 +97,16 @@ src/aeroflow/
 
 ## Tests and quality
 
-The test suite uses synthetic inputs and runs without a BTS download.
+For every pull request targeting `main`, CI checks code quality, runs tests
+on Ubuntu and Windows and verifies the installed package. The suite uses
+synthetic data and runs without a BTS download.
 
 ```shell
-uv run python scripts/run_pytest.py -q -rs
-uv run ruff check src tests scripts
-uv run ruff format --check src tests scripts
-uv run mypy --strict --follow-imports=silent --ignore-missing-imports src scripts
+uv run --locked python scripts/run_pytest.py -q -rs
 ```
 
-The [test runner](scripts/run_pytest.py) replaces `.pytest-output/pytest.log`
-and manages a fresh directory under `.pytest-runs/`. It rejects explicit
-`--basetemp` overrides and reports cleanup failures. Abrupt termination can
-leave a temporary directory behind. The mypy check covers source and scripts,
-with limited coverage of third-party types.
+See the [CI guide](docs/ci.md) to reproduce all four checks, find the logs
+and understand what blocks a merge.
 
 Keep raw data, generated artifacts, logs and local settings outside version
 control. The default `data/` root is listed in `.gitignore`. Check any custom data root or

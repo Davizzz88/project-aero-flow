@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 285" width="1100" height="285" role="img" aria-labelledby="title">
+  <title id="title">Pipeline local de dados de voos</title>
+  <defs>
+    <marker id="arrow" orient="auto" refX="7" refY="4" markerWidth="8" markerHeight="8"><path fill="#607b90" d="M0 0 8 4 0 8Z"/></marker>
+  </defs>
+  <rect x="1" y="1" width="1098" height="283" rx="12" fill="#fff" stroke="#d6e1eb" stroke-width="2"/>
+  <g font-family="Arial,DejaVu Sans,sans-serif" text-anchor="middle" fill="#1a354c">
+    <rect x="195" y="16" width="710" height="253" rx="14" fill="#f9fbfd" stroke="#bbcddc" stroke-width="1.6" stroke-dasharray="6 5"/>
+    <g fill="none" stroke="#607b90" stroke-width="2.3" marker-end="url(#arrow)">
+      <path d="M161 143h49"/><path d="M343 143h49"/><path d="M525 143h49"/><path d="M707 143h49"/><path d="M889 143h49"/>
+      <path d="M277 102V61h364v41"/><path d="M459 184v41h-61"/>
+      <path d="M641 184v41h60"/>
+    </g>
+    <g font-size="18" fill="#47637c">
+      <text x="457" y="48">Todos os campos originais</text>
+      <text x="306" y="232">Quarentena</text>
+      <text x="793" y="232">Arquivos Parquet</text>
+    </g>
+    <g transform="translate(95 143)">
+      <rect x="-65" y="-39" width="130" height="78" rx="9" fill="#edf4fd" stroke="#366ba2" stroke-opacity=".4" stroke-width="1.5"/>
+      <text y="-3" font-size="22" font-weight="bold" fill="#366ba2">CSV</text>
+      <text y="23" font-size="18" fill="#43566c">BTS</text>
+    </g>
+    <g transform="translate(277 143)">
+      <rect x="-65" y="-39" width="130" height="78" rx="9" fill="#fff1e6" stroke="#a05423" stroke-opacity=".4" stroke-width="1.5"/>
+      <text y="-3" font-size="22" font-weight="bold" fill="#a05423">Bronze</text>
+      <text y="23" font-size="18" fill="#43566c">Original</text>
+    </g>
+    <g transform="translate(459 143)">
+      <rect x="-65" y="-39" width="130" height="78" rx="9" fill="#eff3f8" stroke="#4c617a" stroke-opacity=".4" stroke-width="1.5"/>
+      <text y="-3" font-size="22" font-weight="bold" fill="#4c617a">Silver</text>
+      <text y="23" font-size="18" fill="#43566c">Validação</text>
+    </g>
+    <g transform="translate(641 143)">
+      <rect x="-65" y="-39" width="130" height="78" rx="9" fill="#fff5d5" stroke="#875911" stroke-opacity=".4" stroke-width="1.5"/>
+      <text y="-3" font-size="22" font-weight="bold" fill="#875911">Gold</text>
+      <text y="23" font-size="18" fill="#43566c">Linhagem</text>
+    </g>
+    <g transform="translate(823 143)">
+      <rect x="-65" y="-39" width="130" height="78" rx="9" fill="#f3efff" stroke="#6655a7" stroke-opacity=".4" stroke-width="1.5"/>
+      <text y="-3" font-size="22" font-weight="bold" fill="#6655a7">DuckDB</text>
+      <text y="23" font-size="18" fill="#43566c">SQL</text>
+    </g>
+    <g transform="translate(1005 143)">
+      <rect x="-65" y="-39" width="130" height="78" rx="9" fill="#e6f9f3" stroke="#00786c" stroke-opacity=".4" stroke-width="1.5"/>
+      <text y="-3" font-size="22" font-weight="bold" fill="#00786c">JSON</text>
+      <text y="23" font-size="18" fill="#43566c">Relatórios</text>
+    </g>
+  </g>
+</svg>

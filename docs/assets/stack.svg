@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="585" height="24" viewBox="0 0 585 24">
+  <g font-family="Verdana,DejaVu Sans,sans-serif" font-size="12" fill="#fff" text-anchor="middle">
+    <g transform="translate(0 0)"><rect width="66" height="24" fill="#1b3044"/><rect x="66" width="40" height="24" fill="#306998"/><text x="33" y="16">Python</text><text x="86" y="16">3.14</text></g>
+    <g transform="translate(114 0)"><rect width="74" height="24" fill="#1b3044"/><rect x="74" width="48" height="24" fill="#008579"/><text x="37" y="16">FastAPI</text><text x="98" y="16">REST</text></g>
+    <g transform="translate(244 0)"><rect width="76" height="24" fill="#1b3044"/><rect x="76" width="42" height="24" fill="#7054a5"/><text x="38" y="16">DuckDB</text><text x="97" y="16">SQL</text></g>
+    <g transform="translate(370 0)"><rect width="57" height="24" fill="#1b3044"/><rect x="57" width="20" height="24" fill="#347193"/><text x="28.5" y="16">SQLite</text><text x="67" y="16">3</text></g>
+    <g transform="translate(455 0)"><rect width="67" height="24" fill="#1b3044"/><rect x="67" width="63" height="24" fill="#9c5d25"/><text x="33.5" y="16">Apache</text><text x="98.5" y="16">Parquet</text></g>
+  </g>
+</svg>

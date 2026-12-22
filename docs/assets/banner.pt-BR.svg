@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 345" width="1200" height="345" role="img" aria-labelledby="title">
+  <title id="title">AeroFlow Intelligence · Registros de voos dos EUA, julho a setembro de 2026</title>
+  <defs>
+    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1.3" fill="#cadddf"/></pattern>
+    <linearGradient id="fade"><stop stop-color="#fff"/><stop offset="1" stop-color="#edf8f8"/></linearGradient>
+  </defs>
+  <rect x="1" y="1" width="1198" height="343" rx="13" fill="#fff" stroke="#d1dee5" stroke-width="2"/>
+  <rect x="590" y="3" width="606" height="258" rx="10" fill="url(#fade)"/>
+  <rect x="657" y="12" width="518" height="241" fill="url(#grid)"/>
+  <g font-family="Arial,DejaVu Sans,sans-serif" fill="#132c44">
+    <g transform="translate(53 35) scale(.84)"><path fill="#088b81" d="M1 21 41 1 27 37 19 25 34 9 14 23Z"/><path fill="#132c44" d="M14 26 16 36 21 30 18 26 33 10Z"/></g>
+    <text x="103" y="58" font-weight="700" font-size="16" letter-spacing="2.4" fill="#07786e">DADOS DE VOOS  /  US DOT · BTS</text>
+    <text x="49" y="137" font-weight="800" font-size="61" letter-spacing="-2.5" textLength="650" lengthAdjust="spacingAndGlyphs">AeroFlow<tspan fill="#087e75"> Intelligence</tspan></text>
+    <g font-size="24" fill="#435d73">
+      <text x="54" y="188">Analise atrasos, cancelamentos e desvios</text>
+      <text x="54" y="222">do CSV mensal ao registro de cada voo.</text>
+    </g>
+    <g stroke="#c8dfe2" stroke-width="1.4" fill="none"><circle cx="916" cy="138" r="110"/><circle cx="916" cy="138" r="76"/><circle cx="916" cy="138" r="42"/><path d="M916 15v242M760 138h312"/></g>
+    <path d="M719 198Q839 40 989 93" stroke="#09857c" fill="none" stroke-width="3.6" stroke-linecap="round" stroke-dasharray="6 10"/>
+    <path d="M991 94Q1070 122 1121 183" stroke="#84aeb6" fill="none" stroke-width="3" stroke-linecap="round" stroke-dasharray="4 9"/>
+    <g fill="#fff" stroke="#09857c" stroke-width="3"><circle cx="719" cy="198" r="9"/><circle cx="1121" cy="183" r="9"/></g>
+    <circle cx="719" cy="198" r="4" fill="#09857c"/><circle cx="1121" cy="183" r="4" fill="#09857c"/>
+    <g font-size="18" font-weight="bold" letter-spacing="1.8"><text x="698" y="233">LAX</text><text x="1101" y="218">JFK</text></g>
+    <g transform="translate(985 92) rotate(19) scale(1.18)" stroke="#fff" stroke-width="2.5" stroke-linejoin="round">
+      <path fill="#132c44" d="M49 0Q47-6 34-7L13-8 -15-47 -25-47 -13-7 -36-5 -46-17 -52-17 -47 0 -52 17 -46 17 -36 5 -13 7 -25 47 -15 47 13 8 34 7Q47 6 49 0Z"/>
+    </g>
+    <path d="M2 264h1196" stroke="#d2e0e7" stroke-width="2"/>
+    <g font-size="19" font-weight="bold">
+      <text x="54" y="311" fill="#08796e" letter-spacing="1.6">JUL – SET 2026</text>
+      <text x="333" y="311">1.810.625 <tspan font-weight="normal" fill="#526779">registros</tspan></text>
+      <text x="668" y="311">12 <tspan font-weight="normal" fill="#526779">companhias</tspan></text>
+      <text x="962" y="311">6.263 <tspan font-weight="normal" fill="#526779">rotas</tspan></text>
+    </g>
+    <path d="M286 290v28m335-28v28m292-28v28" stroke="#cfdee6" stroke-width="2"/>
+  </g>
+</svg>

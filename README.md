@@ -1,0 +1,113 @@
+<p align="center"><img src="docs/assets/banner.svg" alt="AeroFlow Intelligence · US flight analytics · July to September 2026 · 1,810,625 records, 12 airlines and 6,263 routes" width="100%"></p>
+
+<p align="center"><img src="docs/assets/stack.svg" alt="Python 3.14 · FastAPI · DuckDB · SQLite · Apache Parquet" width="585"></p>
+
+<p align="center"><strong>English</strong> &nbsp;·&nbsp; <a href="README.pt-BR.md">Português (Brasil)</a></p>
+
+**Which airlines and routes have the most delays?** AeroFlow Intelligence
+processes historical CSVs from the US [Bureau of Transportation Statistics (BTS)](https://www.transtats.bts.gov/Fields.asp?gnoyr_VQ=FGJ)
+and calculates delay, cancellation and diversion rates. Trace each record
+back to its source row and check which observations went into each measure.
+
+<p align="center"><img src="docs/assets/flow.svg" alt="BTS CSV through Bronze, Silver and Gold to DuckDB and JSON. Gold also compares original fields. Silver isolates rejected records." width="100%"></p>
+
+## July–September 2026 results
+
+| Measure | Records | Denominator | Rate |
+| --- | ---: | ---: | ---: |
+| Departure delay | 469,335 | 1,777,918 | 26.40% |
+| Arrival delay | 461,930 | 1,769,836 | 26.10% |
+| Cancellation | 32,707 | 1,810,625 | 1.81% |
+| Diversion | 8,082 | 1,810,625 | 0.45% |
+
+A delay of **15 minutes** counts toward the rate. A diverted flight can
+have a valid departure time but falls outside the arrival delay calculation.
+The [quarterly validation](docs/multi-month-validation.md) includes the
+source CSVs, monthly calculations and quality checks.
+
+## Quick start
+
+Install Python 3.14 and [uv](https://docs.astral.sh/uv/). From the project root,
+run the following commands in PowerShell.
+
+```powershell
+uv sync --locked
+uv run aeroflow --help
+```
+
+Download a [BTS monthly file](docs/multi-month-validation.md#reproduce-the-selection)
+and extract its CSV. Set `$source` to the local file. Use a filesystem
+with hard links, locking and atomic renames.
+
+```powershell
+$source = "path/to/flights.csv"
+$result = uv run aeroflow pipeline --source $source --data-root data | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "Pipeline failed" }
+uv run aeroflow report --batch $result.gold --group-by airline
+uv run aeroflow audit --batch $result.gold
+```
+
+The report shows counts, rates and delay percentiles per carrier. The audit
+reconciles accepted, quarantined and excluded records. JSON rates are
+fractions, with `null` for a zero denominator.
+
+## Architecture and technologies
+
+The **CLI** calls Python functions directly. The **REST API** uses the same
+pipeline and lets you monitor processing through a local queue. Both can
+access the same files and batches when configured with the same data root.
+
+| Component | Role |
+| --- | --- |
+| Python and PyArrow | Preserve the CSV in Bronze, validate rows in Silver and consolidate the selection in Gold. |
+| Parquet and DuckDB | Store typed records and query lineage to calculate metrics. |
+| SQLite | Track files, jobs, batches and individual stage attempts. |
+| FastAPI and Pydantic | Receive files, validate parameters and serve JSON results. |
+
+```text
+src/aeroflow/
+├── api/              HTTP routes, request and response models
+├── cli.py            Terminal commands
+├── pipeline.py       Shared batch orchestration
+├── jobs.py           Local queue worker
+├── infrastructure/   Catalog, run journals and checksums
+├── ingestion/        Archive extraction and Bronze publication
+├── validation/       Silver rules and quarantine
+└── gold/             Deduplication, queries and audits
+```
+
+## Documentation
+
+| I want to… | Guide |
+| --- | --- |
+| Explore the flow and local files | [Interactive map in Portuguese](docs/fluxo-de-dados.html) · Download the HTML and open it in a browser |
+| Understand ingestion, Silver and recovery | [Pipeline and data contracts](docs/pipeline.md) |
+| Build, query or time a batch in the terminal | [CLI](docs/cli.md) |
+| Upload files, monitor jobs or query batches | [REST API](docs/api.md) |
+| Interpret rates, exclusions, quantiles and rankings | [Gold analytical contract](docs/gold-contract.md) |
+| Reproduce the three-month audit | [Quarterly validation](docs/multi-month-validation.md) |
+
+> [!IMPORTANT]
+> The [local API](docs/api.md#process-files-locally) is for one user and has no authentication.
+> Keep the server on `127.0.0.1`.
+
+## Tests and quality
+
+The test suite uses synthetic inputs and runs without a BTS download.
+
+```shell
+uv run python scripts/run_pytest.py -q -rs
+uv run ruff check src tests scripts
+uv run ruff format --check src tests scripts
+uv run mypy --strict --follow-imports=silent --ignore-missing-imports src scripts
+```
+
+The [test runner](scripts/run_pytest.py) replaces `.pytest-output/pytest.log`
+and manages a fresh directory under `.pytest-runs/`. It rejects explicit
+`--basetemp` overrides and reports cleanup failures. Abrupt termination can
+leave a temporary directory behind. The mypy check covers source and scripts,
+with limited coverage of third-party types.
+
+Keep raw data, generated artifacts, logs and local settings outside version
+control. The default `data/` root is listed in `.gitignore`. Check any custom data root or
+export destination before sharing changes.

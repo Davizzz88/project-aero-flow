@@ -1,6 +1,9 @@
 <p align="center"><img src="docs/assets/banner.pt-BR.svg" alt="AeroFlow Intelligence · Análise de voos dos EUA · Julho a setembro de 2026 · 1.810.625 registros, 12 companhias e 6.263 rotas" width="100%"></p>
 
-<p align="center"><img src="docs/assets/stack.svg" alt="Python 3.14 · FastAPI · DuckDB · SQLite · Apache Parquet" width="585"></p>
+<p align="center">
+  <img src="docs/assets/stack.svg" alt="Python 3.14 · FastAPI · DuckDB · SQLite · Apache Parquet" width="585">
+  <a href="https://github.com/Davizzz88/project-aero-flow/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush"><img src="https://github.com/Davizzz88/project-aero-flow/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="Status da CI na main"></a>
+</p>
 
 <p align="center"><a href="README.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
 
@@ -86,6 +89,7 @@ src/aeroflow/
 | Enviar arquivos, acompanhar tarefas ou consultar lotes | [API REST](docs/api.pt-BR.md) |
 | Interpretar taxas, exclusões, quantis e classificações | [Contrato analítico de Gold](docs/gold-contract.pt-BR.md) |
 | Reproduzir a auditoria com três meses | [Validação trimestral](docs/multi-month-validation.pt-BR.md) |
+| Reproduzir os checks e investigar falhas | [Integração contínua](docs/ci.pt-BR.md) |
 
 > [!IMPORTANT]
 > A [API local](docs/api.pt-BR.md#processar-arquivos-localmente) é de uso individual e não exige autenticação.
@@ -93,20 +97,16 @@ src/aeroflow/
 
 ## Testes e qualidade
 
-A suíte usa dados sintéticos e pode ser executada sem baixar arquivos do BTS.
+A cada Pull Request para `main`, a CI verifica o código, executa os testes
+no Ubuntu e no Windows e valida o pacote instalado. A suíte usa dados
+sintéticos e dispensa o download de arquivos do BTS.
 
 ```shell
-uv run python scripts/run_pytest.py -q -rs
-uv run ruff check src tests scripts
-uv run ruff format --check src tests scripts
-uv run mypy --strict --follow-imports=silent --ignore-missing-imports src scripts
+uv run --locked python scripts/run_pytest.py -q -rs
 ```
 
-O [executor de testes](scripts/run_pytest.py) substitui `.pytest-output/pytest.log`
-e cria uma pasta por execução em `.pytest-runs/`. Ele rejeita a opção
-`--basetemp` e informa falhas de limpeza. Uma interrupção abrupta pode
-deixar arquivos temporários. O mypy cobre o código e os scripts, com
-cobertura limitada dos tipos de bibliotecas externas.
+Consulte o [guia de CI](docs/ci.pt-BR.md) para reproduzir os quatro checks,
+localizar os logs e entender o que bloqueia um merge.
 
 Mantenha os dados, artefatos gerados, logs e configurações locais fora do
 Git. A pasta padrão `data/` está no `.gitignore`. Confira outros destinos

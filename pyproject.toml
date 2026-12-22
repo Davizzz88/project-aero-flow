@@ -1,0 +1,28 @@
+[project]
+name = "aeroflow-intelligence"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "duckdb==2.0.1",
+    "fastapi>=0.115,<1",
+    "pandas>=3.1.2",
+    "pyarrow>=26.0.1",
+    "pydantic>=2.11,<3",
+    "python-multipart>=0.0.20,<1",
+    "uvicorn>=0.34,<1",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2,<3",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "aeroflow"

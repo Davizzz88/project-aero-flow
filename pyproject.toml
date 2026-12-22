@@ -1,6 +1,10 @@
 [project]
 name = "aeroflow-intelligence"
 version = "0.1.0"
+description = "Analyze U.S. flight delays, cancellations and diversions from BTS records with a local Python pipeline, CLI and REST API."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
 dependencies = [
     "duckdb==2.0.1",
@@ -11,6 +15,11 @@ dependencies = [
     "python-multipart>=0.0.20,<1",
     "uvicorn>=0.34,<1",
 ]
+
+[project.urls]
+Repository = "https://github.com/Davizzz88/project-aero-flow"
+Documentation = "https://github.com/Davizzz88/project-aero-flow/tree/main/docs"
+Issues = "https://github.com/Davizzz88/project-aero-flow/issues"
 
 [project.scripts]
 aeroflow = "aeroflow.cli:main"

@@ -6,6 +6,9 @@ Upload CSVs, process one or several months together and query verified Gold
 batches. The local server has no authentication or user isolation. Run one
 Uvicorn worker and keep it on the loopback interface.
 
+Use the `X-Execution-ID` response header to find a request in the
+[structured logs](observability.md). Follow queued work separately by `job_id`.
+
 ## Process files locally
 
 Use a trusted local data root with hard-link support. In PowerShell, from the

@@ -5,7 +5,7 @@
 Estas cinco decisões descrevem o funcionamento atual do pipeline local.
 Cada registro aponta para a implementação e para um teste que demonstra o comportamento.
 
-[Pipeline](pipeline.pt-BR.md) · [CLI](cli.pt-BR.md) · [API REST](api.pt-BR.md) · [Contrato de Gold](gold-contract.pt-BR.md) · [Validação trimestral](multi-month-validation.pt-BR.md) · [CI](ci.pt-BR.md)
+[Pipeline](pipeline.pt-BR.md) · [CLI](cli.pt-BR.md) · [API REST](api.pt-BR.md) · [Contrato de Gold](gold-contract.pt-BR.md) · [Validação trimestral](multi-month-validation.pt-BR.md) · [CI](ci.pt-BR.md) · [Observabilidade](observability.pt-BR.md)
 
 ## 01 · Preservar os bytes originais em Bronze
 

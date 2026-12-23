@@ -10,7 +10,7 @@ import pytest
 
 from aeroflow.infrastructure import observability, operations
 from aeroflow.infrastructure.catalog import Catalog
-from aeroflow.infrastructure.observability import event, operation
+from aeroflow.infrastructure.observability import bind, event, operation
 from aeroflow.infrastructure.operations import checkpoint, stage
 
 
@@ -95,7 +95,30 @@ def test_worker_recovery_keeps_last_known_progress(tmp_path):
     (job,) = catalog.jobs()
     assert job.status == catalog.operations.history()[0]["status"] == "interrupted"
     assert job.progress.processed_rows == 200 and job.progress.elapsed_seconds is None
+    assert job.summary.alerts == ["interrupted"]
     assert catalog.operations.stages("e")[0]["status"] == "interrupted"
+
+
+def test_relative_alerts_need_comparable_fresh_work(tmp_path, monkeypatch):
+    store = Catalog(tmp_path).operations
+    clock = 0
+    monkeypatch.setattr(operations, "perf_counter", lambda: clock)
+
+    def run(duration, quarantine, *, rows=100, reused=False):
+        nonlocal clock
+        with store.track("silver", 1) as record, stage("silver"):
+            clock += duration
+            bind(input_rows=rows, quarantine_rows=quarantine, reused=reused)
+        return store.detail(record.execution_id)["summary"]["alerts"]
+
+    assert run(1, 1) == ["quarantine"]
+    for n in range(6):
+        assert run(0.01, 0, reused=True) == []
+        assert run(1, 0, rows=10000) == []
+    for duration in [0.9, 1, 1.1, 1.2]:
+        assert run(duration, 1) == ["quarantine"]
+    assert set(run(10, 25)) == {"high_quarantine", "slow_processing"}
+    assert run(10, 25, reused=True) == ["quarantine"]
 
 
 def test_optional_jsonl_is_bounded_safe_and_independent_of_stderr(

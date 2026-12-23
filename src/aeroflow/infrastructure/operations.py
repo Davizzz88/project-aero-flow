@@ -1,19 +1,23 @@
 """Operational history in the data root's existing SQLite catalog."""
 
+import logging
 import sqlite3
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from time import perf_counter
 from typing import Literal
 
+from aeroflow.infrastructure.diagnostics import SUMMARY_SQL, compare_stage, summary
 from aeroflow.infrastructure.locking import LockBusy, file_lock
 from aeroflow.infrastructure.observability import (
     current_fields,
+    event,
     execution,
+    log_root,
     now,
     operation,
 )
@@ -31,6 +35,12 @@ CREATE TABLE IF NOT EXISTS execution_stages (
     input_bytes INTEGER, input_rows INTEGER, quarantine_rows INTEGER, retained_rows INTEGER,
     excluded_exact_duplicates INTEGER, reused INTEGER, error_type TEXT,
     PRIMARY KEY (execution_id, position)
+);
+CREATE INDEX IF NOT EXISTS fresh_stages ON execution_stages(stage)
+    WHERE status='succeeded' AND reused=0;
+CREATE TABLE IF NOT EXISTS execution_alerts (
+    execution_id TEXT REFERENCES executions, code TEXT NOT NULL,
+    PRIMARY KEY (execution_id, code)
 );
 """
 
@@ -77,7 +87,7 @@ def _status(error: BaseException | None) -> str:
 class Recording:
     connect: Connect
     execution_id: str
-    started: float = field(default_factory=perf_counter)
+    started: float = field(default_factory=lambda: perf_counter())
     position: int = 0
     next_update: float = 0
     published: bool = False
@@ -128,6 +138,8 @@ class Recording:
                     self.position,
                 ),
             )
+            if error is None and fields.get("input_rows") and not fields.get("reused"):
+                compare_stage(db, self.execution_id, self.position)
 
 
 _active: ContextVar[Recording | None] = ContextVar("recording", default=None)
@@ -187,6 +199,12 @@ def checkpoint(
         )
     if run_id is None:
         record.next_update = perf_counter() + 1
+        event(
+            "stage.progress",
+            logging.DEBUG,
+            input_rows=rows,
+            quarantine_rows=quarantined,
+        )
 
 
 def interrupt(db: sqlite3.Connection, execution_id: str) -> None:
@@ -239,7 +257,11 @@ class Operations:
     ) -> Iterator[Recording]:
         self.recover()
         # A worker holds the data root lock for the entire lifetime of its jobs.
-        with execution() as key, nullcontext() if job_id else _lease(self.root, key):
+        with (
+            log_root(self.root),
+            execution(sources=total_sources) as key,
+            nullcontext() if job_id else _lease(self.root, key),
+        ):
             record = Recording(self.connect, key)
             with self.connect() as db:
                 db.execute(
@@ -259,34 +281,72 @@ class Operations:
                 if not record.published:
                     with self.connect() as db:
                         record.finish(db)
+                self._report(key)
             finally:
                 _active.reset(token)
 
+    def _report(self, key: str) -> None:
+        # Reading a report after publication must never turn success into failure.
+        try:
+            with self.connect() as db:
+                row = db.execute(
+                    f"SELECT {SUMMARY_SQL} FROM executions e WHERE execution_id=?",
+                    (key,),
+                ).fetchone()
+            totals = summary(row[0], "succeeded") if row else None
+            if totals:
+                event("execution.summary", **asdict(totals))
+        except sqlite3.Error:
+            event("summary.unavailable", logging.WARNING)
+
     def history(
-        self, *, limit: int = 50, execution_id: str | None = None
+        self, *, limit: int = 50, offset: int = 0, execution_id: str | None = None
     ) -> list[dict[str, object]]:
         if not 1 <= limit <= 1000:
             raise ValueError("Limit must be between 1 and 1000")
+        if not 0 <= offset <= 2**63 - 1:
+            raise ValueError("Offset must be a nonnegative 64-bit integer")
         with self.connect() as db:
-            return [
-                dict(row)
-                for row in db.execute(
-                    """SELECT * FROM executions
-                        WHERE ? IS NULL OR execution_id=? ORDER BY rowid DESC LIMIT ?""",
-                    (execution_id, execution_id, limit),
-                )
-            ]
+            return self._history(db, execution_id, limit, offset)
+
+    @staticmethod
+    def _history(
+        db: sqlite3.Connection, key: str | None, limit: int, offset: int
+    ) -> list[dict[str, object]]:
+        where = "WHERE e.execution_id=:key" if key is not None else ""
+        rows = db.execute(
+            f"""SELECT e.*, {SUMMARY_SQL} AS summary FROM executions e
+                        {where} ORDER BY e.rowid DESC LIMIT :limit OFFSET :offset""",
+            {"key": key, "limit": limit, "offset": offset},
+        )
+        result = []
+        for row in rows:
+            totals = summary(row["summary"], row["status"])
+            result.append({**row, "summary": asdict(totals) if totals else None})
+        return result
+
+    def detail(self, execution_id: str) -> dict[str, object] | None:
+        with self.connect() as db:
+            db.execute("BEGIN")
+            matches = self._history(db, execution_id, 1, 0)
+            if not matches:
+                return None
+            return {**matches[0], "stages": self._stages(db, execution_id)}
 
     def stages(self, execution_id: str) -> list[dict[str, object]]:
         with self.connect() as db:
-            return [
-                dict(row)
-                for row in db.execute(
-                    """SELECT * FROM execution_stages
+            return self._stages(db, execution_id)
+
+    @staticmethod
+    def _stages(db: sqlite3.Connection, execution_id: str) -> list[dict[str, object]]:
+        return [
+            dict(row)
+            for row in db.execute(
+                """SELECT * FROM execution_stages
                      WHERE execution_id=? ORDER BY position""",
-                    (execution_id,),
-                )
-            ]
+                (execution_id,),
+            )
+        ]
 
     def metrics(self) -> dict[str, list[dict[str, object]]]:
         """Aggregate by layer so Silver and Gold never double-count the same rows."""

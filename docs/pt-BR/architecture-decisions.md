@@ -1,11 +1,11 @@
-<p align="center"><a href="../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="README.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
+<p align="center"><a href="../../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="../en/architecture-decisions.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
 
 # Decisões de arquitetura
 
 Estas cinco decisões descrevem o funcionamento atual do pipeline local.
 Cada registro aponta para a implementação e para um teste que demonstra o comportamento.
 
-[Pipeline](pipeline.pt-BR.md) · [CLI](cli.pt-BR.md) · [API REST](api.pt-BR.md) · [Contrato de Gold](gold-contract.pt-BR.md) · [Validação trimestral](multi-month-validation.pt-BR.md) · [CI](ci.pt-BR.md) · [Observabilidade](observability.pt-BR.md)
+[Pipeline](pipeline.md) · [CLI](cli.md) · [API REST](api.md) · [Contrato de Gold](gold-contract.md) · [Validação trimestral](multi-month-validation.md) · [CI](ci.md) · [Observabilidade](observability.md)
 
 ## 01 · Preservar os bytes originais em Bronze
 
@@ -13,7 +13,7 @@ O fornecedor pode corrigir um CSV mensal e manter o nome do arquivo.
 Sobrescrever a versão anterior romperia o vínculo entre um relatório já
 publicado e os registros usados no cálculo.
 
-A [ingestão](../src/aeroflow/ingestion/local.py) usa o SHA-256 dos bytes
+A [ingestão](../../src/aeroflow/ingestion/local.py) usa o SHA-256 dos bytes
 para nomear o objeto em Bronze. Antes de reutilizar um objeto, verifica seu
 conteúdo. Se os bytes mudarem, as duas versões continuam disponíveis.
 Com `source_sha256` e `source_row`, é possível partir de Gold e localizar
@@ -25,7 +25,7 @@ garante a imutabilidade nas operações do pipeline. Quem tem acesso ao
 sistema de arquivos ainda pode modificar o conteúdo, daí a importância
 da verificação.
 
-**Verificação.** O [teste de ingestão](../tests/test_local_ingestion.py)
+**Verificação.** O [teste de ingestão](../../tests/test_local_ingestion.py)
 importa `flights.csv` duas vezes, altera o conteúdo e importa o arquivo de
 novo. As duas primeiras chamadas reutilizam o mesmo objeto. A terceira
 preserva ambas as versões.
@@ -38,8 +38,8 @@ teríamos de sincronizar as regras de ordenação, retomada e tratamento de
 duplicatas sempre que alguma delas mudasse.
 
 A CLI chama o Python diretamente. Publica os arquivos locais em Bronze e os
-encaminha para [`process_bronze`](../src/aeroflow/pipeline.py). A API publica
-Bronze durante o envio. O [worker](../src/aeroflow/jobs.py) chama a mesma
+encaminha para [`process_bronze`](../../src/aeroflow/pipeline.py). A API publica
+Bronze durante o envio. O [worker](../../src/aeroflow/jobs.py) chama a mesma
 função ao executar a tarefa. Ambos os caminhos preparam Silver por fonte e
 consolidam a seleção em um único lote Gold.
 
@@ -48,7 +48,7 @@ terminal ficam nas respectivas interfaces. Compartilhar código não sincroniza
 arquivos entre máquinas. Para enxergar imediatamente os lotes publicados pela
 CLI, configure a API com escrita na mesma raiz de dados.
 
-**Verificação.** O [teste de integração](../tests/test_api_processing.py)
+**Verificação.** O [teste de integração](../../tests/test_api_processing.py)
 publica um lote pela CLI com a API em execução. Em seguida, envia o ID do
 mesmo arquivo por HTTP e confere se os dois caminhos retornam o mesmo ID de lote.
 
@@ -60,7 +60,7 @@ agrupamentos. Interpretar o CSV a cada consulta também repetiria parte do
 trabalho de Silver.
 
 O Parquet armazena dados tipados em colunas. Para cada lote verificado, a
-[camada de consulta](../src/aeroflow/gold/lineage.py) usa o Arrow para
+[camada de consulta](../../src/aeroflow/gold/lineage.py) usa o Arrow para
 registrar o arquivo específico `lineage.parquet` em uma conexão DuckDB
 dentro do próprio processo. A linhagem inclui as cópias excluídas. Assim,
 uma consulta pode contar as observações mantidas e informar as exclusões
@@ -69,11 +69,11 @@ arquivos.
 
 **Custo e limite.** O projeto dispensa um servidor analítico separado.
 Os arquivos precisam permanecer estáveis durante as consultas.
-Uma [`GoldSession`](../src/aeroflow/gold/session.py) verifica o lote uma vez
+Uma [`GoldSession`](../../src/aeroflow/gold/session.py) verifica o lote uma vez
 e reutiliza a conexão. Reabra a sessão para verificar os arquivos novamente.
 A sessão não oferece isolamento por snapshot.
 
-**Verificação.** Os [testes de sessão](../tests/test_gold_prepare.py)
+**Verificação.** Os [testes de sessão](../../tests/test_gold_prepare.py)
 comparam os resultados da sessão com os das consultas avulsas e verificam
 em que momento o sistema detecta alterações nos artefatos.
 
@@ -86,7 +86,7 @@ Escolher uma delas pela ordem de chegada dos dados poderia alterar uma taxa
 sem deixar claro o motivo.
 
 Silver sinaliza a repetição e mantém as duas observações.
-[Gold](../src/aeroflow/gold/prepare.py) alinha pelo nome todas as colunas
+[Gold](../../src/aeroflow/gold/prepare.py) alinha pelo nome todas as colunas
 originais, inclusive as que ficaram fora de Silver. Só exclui uma cópia
 aceita quando todos os valores lidos do CSV coincidem. A linhagem vincula
 cada cópia excluída à observação mantida.
@@ -96,9 +96,9 @@ anterior. As contagens representam observações mantidas. Para contar voos
 únicos seria necessário um identificador confiável de voo ou uma regra para
 resolver revisões.
 
-**Verificação.** Um [teste de Silver](../tests/test_silver.py) mantém duas
+**Verificação.** Um [teste de Silver](../../tests/test_silver.py) mantém duas
 linhas com a mesma chave e valores de `DepDelay` iguais a `-8` e `12`.
-Um [teste de Gold](../tests/test_gold_prepare.py) inverte a ordem das colunas
+Um [teste de Gold](../../tests/test_gold_prepare.py) inverte a ordem das colunas
 e altera um campo extra. Apenas a cópia exata fica fora da contagem.
 
 ## 05 · Separar a quarentena dos registros aceitos
@@ -108,10 +108,10 @@ pode alterar um denominador. Descartar a linha em silêncio oculta o problema.
 Atribuir um valor por suposição pode distorcer a comparação entre aeroportos
 ou companhias.
 
-[Silver](../src/aeroflow/validation/silver.py) grava os registros aceitos em
+[Silver](../../src/aeroflow/validation/silver.py) grava os registros aceitos em
 `silver.parquet` e os rejeitados em `quarantine.parquet` com procedência,
 valores brutos e motivos. Em um lote concluído, `input = silver + quarantine`.
-Os [relatórios de qualidade de Gold](../src/aeroflow/gold/quality.py)
+Os [relatórios de qualidade de Gold](../../src/aeroflow/gold/quality.py)
 contabilizam as rejeições separadamente das cópias exatas excluídas após a
 validação.
 
@@ -120,7 +120,7 @@ rejeições antes de comparar períodos, sobretudo quando uma fonte concentra
 muito mais rejeições. Uma linha pode ter vários motivos. Erros na estrutura
 do CSV ou um cabeçalho inválido ainda podem interromper o lote inteiro.
 
-**Verificação.** O [teste de conciliação](../tests/test_silver.py) lê cinco
+**Verificação.** O [teste de conciliação](../../tests/test_silver.py) lê cinco
 linhas. Silver aceita quatro, incluindo uma repetição exata, e envia uma para
 a quarentena com vários erros. Contar cada motivo como uma linha rejeitada
 superestimaria a perda.

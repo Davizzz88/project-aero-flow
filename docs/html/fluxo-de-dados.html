@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>AeroFlow · Do CSV ao relatório</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="assets/data-flow.css" />
+    <script defer src="assets/guide-data.js"></script>
+    <script defer src="assets/interfaces.js"></script>
+    <script defer src="assets/data-flow.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap flex">
+        <div class="brand">
+          <svg width="37" height="35" viewBox="0 0 42 38" aria-hidden="true">
+            <path fill="#55e2c3" d="M1 21 41 1 27 37 19 25 34 9 14 23Z" />
+            <path fill="white" d="M14 26 16 36 21 30 18 26 33 10Z" /></svg
+          ><span>Aero<span>Flow</span></span>
+        </div>
+        <nav aria-label="Seções">
+          <a href="#flow" data-icon="flow">Fluxo de dados</a
+          ><a href="#storage" data-icon="folder">Armazenamento</a
+          ><a href="#interfaces" data-icon="code">Interfaces</a
+          ><a href="#example" data-icon="chart">Exemplo real</a>
+        </nav>
+        <div class="flex actions">
+          <a class="language" hreflang="en" lang="en" href="data-flow.html">English</a>
+          <button class="btn" id="print" data-icon="print">Imprimir</button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <noscript>Ative o JavaScript para explorar o guia interativo.</noscript>
+      <section id="flow">
+        <div class="intro flex spread">
+          <div>
+            <h1>Do CSV ao relatório</h1>
+            <p>Selecione uma etapa para ver o que entra, o que muda e o que fica salvo.</p>
+          </div>
+          <div class="tabs" role="group" id="modes" aria-label="Caminho de entrada"></div>
+        </div>
+        <div class="panel map">
+          <div class="sky route" id="route">
+            <div class="groups">
+              <div class="region">Externo</div>
+              <div class="region" style="grid-column: 2/7">Processamento local</div>
+              <div class="region">Saída</div>
+            </div>
+            <div class="nodes" role="group" id="nodes" aria-label="Etapas do fluxo"></div>
+          </div>
+          <div class="mapfoot flex spread">
+            <div class="flex" id="hint"></div>
+            <div class="stepper">
+              <button aria-label="Etapa anterior" id="prev" data-icon="left"></button
+              ><strong id="pos" aria-live="polite"></strong
+              ><button id="next" aria-label="Próxima etapa" data-icon="right"></button>
+            </div>
+          </div>
+        </div>
+        <aside id="signal" class="signal flex spread" aria-live="polite"></aside>
+        <div id="inspect"></div>
+        <section class="panel padded gap">
+          <div class="flex spread">
+            <h2>O caminho de uma linha</h2>
+            <div class="tabs" role="group" id="cases" aria-label="Cenário de uma linha"></div>
+          </div>
+          <p class="lead">
+            Exemplo didático de um voo com partida 20 minutos depois do horário. Altere o cenário e acompanhe
+            o efeito no indicador.
+          </p>
+          <div id="trace" class="trace" aria-live="polite"></div>
+        </section>
+      </section>
+      <section hidden id="storage">
+        <div class="intro">
+          <h1>Onde os dados ficam</h1>
+          <p>Filtre pelo tempo de vida ou procure por arquivo, tabela, camada ou função.</p>
+        </div>
+        <div class="panel padded">
+          <div class="filters flex spread">
+            <input
+              type="search"
+              id="search"
+              aria-label="Buscar no inventário"
+              placeholder="Buscar manifest, runs, SQLite…"
+            />
+            <div class="flex">
+              <select id="life" aria-label="Tempo de vida"></select
+              ><select id="layer" aria-label="Etapa"></select>
+            </div>
+          </div>
+          <div id="count" class="tableintro" aria-live="polite"></div>
+          <div class="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Etapa</th>
+                  <th>Local ou artefato</th>
+                  <th>Duração</th>
+                  <th>Quem grava e para quê</th>
+                </tr>
+              </thead>
+              <tbody id="inventory"></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="roots"></div>
+      </section>
+      <section hidden id="interfaces">
+        <div class="intro">
+          <h1>Entradas e saídas</h1>
+          <p>Veja como pedir o processamento, localizar um lote e interpretar a resposta.</p>
+        </div>
+        <div id="protocols" aria-label="Interface" class="tabs" role="group"></div>
+        <div id="operations" class="gap"></div>
+      </section>
+      <section hidden id="example">
+        <div class="intro">
+          <h1>Um trimestre de voos</h1>
+          <p>Julho a setembro de 2026 · Dados da auditoria local do BTS, incorporados a este guia.</p>
+        </div>
+        <div id="real"></div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <div class="flex spread">
+        <span>AeroFlow Intelligence &nbsp; / &nbsp; Guia local · Silver v7 · Gold v2</span
+        ><span>Conteúdo de referência · Sem conexão com a API</span>
+      </div>
+    </footer>
+    <div class="sheet" id="sheet"></div>
+  </body>
+</html>

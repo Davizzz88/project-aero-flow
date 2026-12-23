@@ -1,4 +1,4 @@
-<p align="center"><a href="../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="observability.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
+<p align="center"><a href="../../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="../en/observability.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
 
 # Logs, progresso e métricas operacionais
 
@@ -44,7 +44,7 @@ da abertura do histórico pode ter ID de execução sem ID de tentativa.
 ## Rastrear uma requisição HTTP e uma tarefa na fila
 
 Inicie o servidor local em outro terminal PowerShell. As opções do Uvicorn
-reduzem as mensagens próprias do servidor. Siga o [exemplo de envio](api.pt-BR.md#processar-arquivos-localmente).
+reduzem as mensagens próprias do servidor. Siga o [exemplo de envio](api.md#processar-arquivos-localmente).
 
 ```powershell
 $env:AEROFLOW_LOG_LEVEL = "INFO"
@@ -116,7 +116,7 @@ de tempo exige alguma variação nas durações anteriores. Esses avisos ficam e
 
 Ao abrir o catálogo, o AeroFlow cria as tabelas `executions` e `execution_stages`
 em `<data-root>/catalog.sqlite3`. Os arquivos, lotes, tarefas e
-[históricos das camadas](pipeline.pt-BR.md#armazenamento-e-identificadores)
+[históricos das camadas](pipeline.md#armazenamento-e-identificadores)
 existentes permanecem intactos. Mesmo com os logs desativados, o catálogo
 guarda resumos das novas execuções de etapas e do pipeline pela CLI, do pipeline
 em Python, dos envios que chegam a Bronze e das tarefas do worker. Ao iniciar,
@@ -125,8 +125,8 @@ do worker verifica os bloqueios locais antes de marcar outras execuções como
 interrompidas.
 
 Consulte o histórico, os detalhes das etapas e as métricas pelos
-[comandos de diagnóstico](cli.pt-BR.md#acompanhamento-automático) ou pelos
-[endpoints da API](api.pt-BR.md#endpoints-de-leitura). O exemplo em Python
+[comandos de diagnóstico](cli.md#acompanhamento-automático) ou pelos
+[endpoints da API](api.md#endpoints-de-leitura). O exemplo em Python
 abaixo usa a mesma raiz de dados.
 
 ```python

@@ -1,8 +1,8 @@
-<p align="center"><a href="../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="ci.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
+<p align="center"><a href="../../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="../en/ci.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
 
 # Integração contínua
 
-O [workflow de CI](../.github/workflows/ci.yml) roda em Pull Requests para
+O [workflow de CI](../../.github/workflows/ci.yml) roda em Pull Requests para
 `main`, em pushes na `main` e em execuções manuais. O badge do README acompanha
 os pushes na `main`. Para conferir uma alteração proposta, abra a aba **Checks**
 do respectivo Pull Request.
@@ -35,7 +35,7 @@ uv run --locked mypy --strict --follow-imports=silent --ignore-missing-imports s
 uv run --locked python scripts/run_pytest.py -q -rs
 ```
 
-O [executor de testes](../scripts/run_pytest.py) substitui `.pytest-output/pytest.log`
+O [executor de testes](../../scripts/run_pytest.py) substitui `.pytest-output/pytest.log`
 e cria um diretório em `.pytest-runs/` por execução. Ele rejeita a opção
 `--basetemp` e informa falhas de limpeza. Uma interrupção abrupta pode deixar
 arquivos temporários. Confira os motivos de testes ignorados na saída de `-rs`.

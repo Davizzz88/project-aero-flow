@@ -1,4 +1,4 @@
-<p align="center"><a href="../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="cli.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
+<p align="center"><a href="../../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="../en/cli.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
 
 # Guia de linha de comando do AeroFlow
 
@@ -9,7 +9,7 @@ ou `uv run python -m aeroflow`. Para listar os comandos, execute
 `uv run aeroflow --version`.
 
 Os comandos `ingest`, `gold` e `pipeline` registram os artefatos publicados em
-`<data-root>/catalog.sqlite3`. Configure `AEROFLOW_DATA_ROOT` na [API](api.pt-BR.md)
+`<data-root>/catalog.sqlite3`. Configure `AEROFLOW_DATA_ROOT` na [API](api.md)
 para apontar para a mesma raiz e acessar os novos arquivos e lotes imediatamente.
 A CLI usa `--data-root` (por padrão, `data`) independentemente da configuração
 do servidor. A CLI executa os comandos de forma síncrona. Apenas as solicitações
@@ -43,7 +43,7 @@ uv run aeroflow audit --batch $g.gold
 ```
 
 Repita `--pair BRONZE SILVER` para selecionar várias fontes em `gold`.
-As [regras de seleção de Gold](gold-contract.pt-BR.md) também valem para `pipeline`.
+As [regras de seleção de Gold](gold-contract.md) também valem para `pipeline`.
 
 ## Consultar um lote existente
 
@@ -60,7 +60,7 @@ uv run aeroflow audit --batch $result.gold
 uv run aeroflow benchmark --batch $result.gold --group-by airline --repeat 3
 ```
 
-Para a [validação trimestral](multi-month-validation.pt-BR.md), defina `$quarter`
+Para a [validação trimestral](multi-month-validation.md), defina `$quarter`
 como o diretório do lote de três meses e inclua todos os meses esperados.
 
 ```powershell
@@ -105,12 +105,12 @@ $runs = uv run --locked --quiet aeroflow history --data-root data --limit 10 --o
 if ($runs) { uv run --locked --quiet aeroflow execution $runs[0].execution_id --data-root data }
 ```
 
-Consulte [observabilidade](observability.pt-BR.md) para entender os avisos,
+Consulte [observabilidade](observability.md) para entender os avisos,
 a retenção e as métricas HTTP.
 
 ## Automação com scripts
 
-Defina `AEROFLOW_LOG_LEVEL=INFO` para receber [eventos estruturados em stderr](observability.pt-BR.md).
+Defina `AEROFLOW_LOG_LEVEL=INFO` para receber [eventos estruturados em stderr](observability.md).
 Mantenha stderr separado ao encaminhar stdout para um leitor de JSON.
 
 Em caso de sucesso, cada comando de dados escreve um valor JSON em stdout.
@@ -121,4 +121,4 @@ de usar a saída de outro comando.
 
 ---
 
-[API](api.pt-BR.md) · [Pipeline](pipeline.pt-BR.md) · [Gold](gold-contract.pt-BR.md) · [Validação trimestral](multi-month-validation.pt-BR.md)
+[API](api.md) · [Pipeline](pipeline.md) · [Gold](gold-contract.md) · [Validação trimestral](multi-month-validation.md)

@@ -1,4 +1,4 @@
-<p align="center"><a href="../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="api.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
+<p align="center"><a href="../../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="../en/api.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
 
 # API REST do AeroFlow
 
@@ -8,7 +8,7 @@ usuários. Execute um único worker do Uvicorn e mantenha o servidor na
 interface de loopback.
 
 Use o cabeçalho de resposta `X-Execution-ID` para localizar a requisição nos
-[logs estruturados](observability.pt-BR.md). Acompanhe a tarefa na fila pelo `job_id`.
+[logs estruturados](observability.md). Acompanhe a tarefa na fila pelo `job_id`.
 
 ## Processar arquivos localmente
 
@@ -52,7 +52,7 @@ Todos os caminhos abaixo têm o prefixo `/api/v1`.
 ### Contratos de entrada e execução
 
 - Envie um CSV em UTF-8 por vez como formulário multipart. Use o cabeçalho
-  original do BTS com todas as [colunas obrigatórias](../src/aeroflow/validation/profile.py)
+  original do BTS com todas as [colunas obrigatórias](../../src/aeroflow/validation/profile.py)
   e pelo menos um registro. No envio, a API verifica o nome, o cabeçalho e a
   presença de dados. Durante o processamento, Silver valida cada linha por
   completo e separa os registros em quarentena.
@@ -75,7 +75,7 @@ Todos os caminhos abaixo têm o prefixo `/api/v1`.
   pendentes ou anteriores à atualização. Em Silver, `progress.current_source`
   indica a posição em `file_ids`, contando a partir de 1. Todas as fontes podem
   estar concluídas enquanto Gold ainda processa o lote. Consulte
-  [progresso e reutilização](observability.pt-BR.md#acompanhar-o-progresso-da-tarefa)
+  [progresso e reutilização](observability.md#acompanhar-o-progresso-da-tarefa)
   para interpretar as contagens.
 - O encerramento normal aguarda o processamento ativo. Após uma saída abrupta,
   na próxima inicialização o servidor marca as tarefas que estavam em execução
@@ -84,11 +84,11 @@ Todos os caminhos abaixo têm o prefixo `/api/v1`.
   os IDs dos arquivos. O pipeline pode reutilizar artefatos verificados.
   Cada nova solicitação recebe um ID de tarefa próprio.
 - Ao iniciar, o servidor indexa os arquivos Bronze verificados existentes e os
-  lotes Gold atuais. As publicações da [CLI](cli.pt-BR.md) na mesma raiz
-  aparecem imediatamente. Consulte o [guia do pipeline](pipeline.pt-BR.md)
+  lotes Gold atuais. As publicações da [CLI](cli.md) na mesma raiz
+  aparecem imediatamente. Consulte o [guia do pipeline](pipeline.md)
   para entender o armazenamento, os identificadores e os registros por camada.
   Reserve vários GB livres ao processar vários meses. A
-  [validação trimestral](multi-month-validation.pt-BR.md#validação-da-api-rest)
+  [validação trimestral](multi-month-validation.md#validação-da-api-rest)
   registra o tempo de execução e o uso temporário de disco.
 
 ## Disponibilizar uma seleção existente em modo somente leitura
@@ -157,7 +157,7 @@ Cada página inclui `batch_id`, `total` de grupos antes da paginação, `limit`
 O servidor calcula toda a agregação antes de paginar. Uma seleção vazia
 retorna zero grupos ou uma linha com contagens zeradas para `overall`.
 Taxas indefinidas aparecem como `null` em JSON. Consulte o
-[contrato de Gold](gold-contract.pt-BR.md) para entender os denominadores,
+[contrato de Gold](gold-contract.md) para entender os denominadores,
 as exclusões e os quantis.
 
 Para classificações, escolha `group_by=airline`, `route` ou `airport`.
@@ -204,4 +204,4 @@ com problema. Erros de acesso aos dados omitem os caminhos do servidor.
 
 ---
 
-[CLI](cli.pt-BR.md) · [Pipeline](pipeline.pt-BR.md) · [Gold](gold-contract.pt-BR.md) · [Validação trimestral](multi-month-validation.pt-BR.md)
+[CLI](cli.md) · [Pipeline](pipeline.md) · [Gold](gold-contract.md) · [Validação trimestral](multi-month-validation.md)

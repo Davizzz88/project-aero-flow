@@ -89,7 +89,7 @@ src/aeroflow/
 | Enviar arquivos, acompanhar tarefas ou consultar lotes | [API REST](docs/api.pt-BR.md) |
 | Interpretar taxas, exclusões, quantis e classificações | [Contrato analítico de Gold](docs/gold-contract.pt-BR.md) |
 | Reproduzir a auditoria com três meses | [Validação trimestral](docs/multi-month-validation.pt-BR.md) |
-| Rastrear uma requisição ou tarefa entre as camadas | [Logs estruturados e IDs de execução](docs/observability.pt-BR.md) |
+| Rastrear uma requisição e acompanhar uma tarefa entre as camadas | [Logs, progresso e métricas operacionais](docs/observability.pt-BR.md) |
 | Reproduzir os checks e investigar falhas | [Integração contínua](docs/ci.pt-BR.md) |
 
 > [!IMPORTANT]

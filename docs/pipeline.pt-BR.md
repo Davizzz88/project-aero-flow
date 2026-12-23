@@ -19,7 +19,7 @@ com o mesmo diretório. Em Python, passe `data_root` explicitamente.
 | `bronze/<sha256>.raw` e `<sha256>.json` | Bytes originais e procedência | Persistente |
 | `silver/<sha256>-v7/` | Parquets de registros aceitos e em quarentena, manifesto | Persistente |
 | `gold/<batch_id>-v2/` | Fatos, linhagem, quarentena e manifesto | Persistente |
-| `catalog.sqlite3` | Metadados dos arquivos, tarefas, seleções ordenadas e IDs dos lotes | Persistente |
+| `catalog.sqlite3` | Metadados dos arquivos, tarefas, seleções ordenadas, IDs dos lotes, [histórico e progresso das execuções](observability.pt-BR.md) | Persistente |
 | `<layer>/ingestion_runs.sqlite3` | Histórico de tentativas por camada | Persistente |
 | `bronze/.ingest-stage-*/` | Cópia e metadados em preparação | Temporária |
 | `silver/.silver-stage-*/duplicates.sqlite3` | Índice de duplicatas na própria fonte | Temporária |

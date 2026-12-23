@@ -13,7 +13,8 @@ import pyarrow.parquet as pq
 
 from aeroflow.contract_versions import CURRENT_SILVER_VERSION as CONTRACT_VERSION
 from aeroflow.infrastructure.checksum import calculate_sha256
-from aeroflow.infrastructure.observability import bind, operation
+from aeroflow.infrastructure.observability import bind
+from aeroflow.infrastructure.operations import checkpoint, stage
 from aeroflow.infrastructure.runs import (
     BATCH_STAGE,
     publish_directory,
@@ -94,7 +95,7 @@ def verify_silver(destination: Path, digest: str) -> dict[str, Any]:
     return manifest
 
 
-@operation("silver", stage="silver")
+@stage("silver")
 def build_silver(source: Path, silver_root: Path, *, batch_size: int = 10_000) -> Path:
     """Validate one verified Bronze CSV and atomically publish a Silver batch.
 
@@ -215,6 +216,7 @@ def _build_batch(
                         pa.Table.from_pylist(bad, schema=QUARANTINE_SCHEMA)
                     )
                     bad.clear()
+                checkpoint(counts["input"], counts["quarantine"])
 
             for row_number, values in enumerate(reader, start=1):
                 counts["input"] += 1

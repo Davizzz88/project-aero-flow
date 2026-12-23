@@ -9,6 +9,7 @@ from aeroflow.gold.quality import quality_report
 from aeroflow.gold.query import rank_metrics, summarize
 from aeroflow.gold.results import QualityCounts, RankedRow, SummaryRow
 from aeroflow.gold.session import GoldSession
+from aeroflow.infrastructure.catalog import Catalog
 from aeroflow.infrastructure.checksum import calculate_sha256
 from aeroflow.ingestion.bronze import verify_bronze
 from aeroflow.pipeline import PipelineInput, run_pipeline, run_pipeline_many
@@ -51,6 +52,32 @@ def airport_ids(tmp_path):
     path.write_text("Code,Description\n10,Alpha\n20,Beta\n", encoding="cp1252")
 
     return path
+
+
+def test_history_separates_new_work_from_verified_reuse(tmp_path):
+    source = write_source(
+        tmp_path / "private.csv", [flight(7, 1), flight(7, 2, OriginAirportID="")]
+    )
+    root = tmp_path / "data"
+    for _ in range(2):
+        batch = run_pipeline_many([source], root)
+    store = Catalog(root).operations
+    repeated, original = store.history()
+    assert repeated["execution_id"] != original["execution_id"]
+    assert repeated["batch_id"] == original["batch_id"] == batch.batch_id
+    for item in [original, repeated]:
+        assert item["duration_seconds"] > 0 and item["status"] == "succeeded"
+        stages = store.stages(item["execution_id"])
+        assert [s["stage"] for s in stages] == ["bronze", "silver", "gold"]
+        assert all(s["run_id"] and s["duration_seconds"] > 0 for s in stages)
+        assert all(s["reused"] == (item == repeated) for s in stages)
+        assert stages[0]["input_bytes"] == source.source.stat().st_size
+        assert stages[2]["retained_rows"] == 1
+        assert "private" not in str(stages)
+    fresh, cached = [s for s in store.metrics()["stages"] if s["stage"] == "silver"]
+    assert fresh["input_rows"] == cached["input_rows"] == 2
+    assert fresh["quarantine_rate"] == 0.5 and fresh["rows_per_second"] > 0
+    assert cached["rows_per_second"] is None
 
 
 def test_single_csv_and_repeated_selection_reuse_verified_data(tmp_path):

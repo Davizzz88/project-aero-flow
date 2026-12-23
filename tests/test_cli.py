@@ -11,6 +11,7 @@ from uuid import UUID
 import pytest
 
 from aeroflow.cli import main
+from aeroflow.infrastructure.catalog import Catalog
 from aeroflow.validation.profile import FLIGHT_COLUMNS
 
 
@@ -253,6 +254,12 @@ def test_pipeline_logs_match_journals_and_distinguish_reuse(
             if "stage" in e and e["event"].endswith(".completed")
         }
         assert set(completed) == {"bronze", "silver", "gold"}
+        store = Catalog(tmp_path).operations
+        (saved,) = store.history(execution_id=execution)
+        assert saved["batch_id"] == batch_id
+        assert [row["run_id"] for row in store.stages(execution)] == [
+            completed[layer]["run_id"] for layer in ("bronze", "silver", "gold")
+        ]
         assert completed["bronze"]["file_id"] == completed["silver"]["file_id"]
         assert completed["silver"]["input_rows"] == 2
         assert (

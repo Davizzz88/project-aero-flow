@@ -2,58 +2,22 @@ import logging
 import os
 import shutil
 import sqlite3
-import sys
 import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 
-from aeroflow.infrastructure.observability import bind, event
-
-
-def now() -> str:
-    return datetime.now(UTC).isoformat()
+from aeroflow.infrastructure.locking import file_lock
+from aeroflow.infrastructure.observability import bind, event, now
+from aeroflow.infrastructure.operations import checkpoint
 
 
 @contextmanager
 def exclusive_lock(bronze_dir: Path) -> Iterator[None]:
     """Refuse concurrent ingestion; the OS releases the lock on process exit."""
-    lock_path = bronze_dir / ".ingestion.lock"
-
-    with lock_path.open("a+b") as lock:
-        lock.seek(0, os.SEEK_END)
-
-        if lock.tell() == 0:
-            lock.write(b"0")
-            lock.flush()
-
-        lock.seek(0)
-
-        if sys.platform == "win32":
-            import msvcrt
-
-            try:
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError as exc:
-                raise RuntimeError("Another ingestion is active") from exc
-        else:
-            import fcntl
-
-            try:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise RuntimeError("Another ingestion is active") from exc
-        try:
-            yield
-        finally:
-            lock.seek(0)
-
-            if sys.platform == "win32":
-                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    with file_lock(bronze_dir / ".ingestion.lock"):
+        yield
 
 
 def open_journal(bronze_dir: Path) -> sqlite3.Connection:
@@ -163,6 +127,7 @@ def run_recorded(
         event("run.started")
 
         try:
+            checkpoint(run_id=run_id)
             result, checksum = operation(root / f"{stage_prefix}{run_id}")
         except Exception as exc:
             journal.execute(

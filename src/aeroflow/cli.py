@@ -165,19 +165,24 @@ def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> objec
             else f"Local file: {args.source.name}"
         )
 
-        bronze = ingest_local(args.source, args.data_root / "bronze", description)
-        Catalog(args.data_root).register_file(bronze)
-        return {"bronze": bronze}
+        catalog = Catalog(args.data_root)
+        with catalog.operations.track("bronze", 1):
+            bronze = ingest_local(args.source, args.data_root / "bronze", description)
+            catalog.register_file(bronze)
+            return {"bronze": bronze}
 
     if args.command == "silver":
-        return {"silver": build_silver(args.bronze, args.data_root / "silver")}
+        with Catalog(args.data_root).operations.track("silver", 1):
+            return {"silver": build_silver(args.bronze, args.data_root / "silver")}
 
     if args.command == "gold":
         pairs = [Source(bronze, silver) for bronze, silver in args.pair]
 
-        gold = prepare_gold(pairs, args.data_root / "gold")
-        Catalog(args.data_root).register_batch(gold)
-        return {"gold": gold}
+        catalog = Catalog(args.data_root)
+        with catalog.operations.track("gold", len(pairs)) as recording:
+            gold = prepare_gold(pairs, args.data_root / "gold")
+            catalog.register_batch(gold, recording=recording)
+            return {"gold": gold}
 
     if args.command == "pipeline":
         descriptions = args.description or [

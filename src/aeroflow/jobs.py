@@ -73,12 +73,15 @@ def _failure_message(exc: Exception) -> str:
 def _execute(catalog: Catalog, job: Job) -> None:
     try:
         with operation("job", root=True, job_id=job.job_id, sources=len(job.file_ids)):
-            result = process_bronze(
-                [catalog.bronze_path(key) for key in job.file_ids],
-                catalog.root,
-                starting_gold=lambda: catalog.starting_gold(job.job_id),
-            )
-            catalog.register_batch(result.gold, job.job_id)
+            with catalog.operations.track(
+                "job", len(job.file_ids), job.job_id
+            ) as recording:
+                result = process_bronze(
+                    [catalog.bronze_path(key) for key in job.file_ids],
+                    catalog.root,
+                    starting_gold=lambda: catalog.starting_gold(job.job_id),
+                )
+                catalog.register_batch(result.gold, job.job_id, recording=recording)
             bind(batch_id=result.batch_id)
     except Exception as exc:  # noqa: BLE001 - isolate each job from the rest of the queue
         catalog.fail(job.job_id, _failure_message(exc))

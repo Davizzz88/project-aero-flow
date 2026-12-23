@@ -2,14 +2,17 @@
 
 # Logs, progress and operational metrics
 
-Set `AEROFLOW_LOG_LEVEL=INFO` to follow a run. AeroFlow writes one JSON
-object per event to **stderr**. CLI results stay on **stdout**. Each event
-includes a UTC timestamp, level, event name and `execution_id`.
+Run the pipeline as usual. AeroFlow saves history and structured events
+automatically. The interactive CLI shows progress and a final summary on
+**stderr**. CLI results stay on **stdout**. The API includes the same summary
+in the job response. Each event includes a UTC timestamp, level, event name
+and `execution_id`.
 
 ## Follow a local pipeline
 
-Use PowerShell 7 from the project root. Replace the path with a local CSV.
-The redirection replaces `pipeline.log` in the current directory.
+For optional debugging, set `AEROFLOW_LOG_LEVEL=INFO` to switch stderr to
+JSON events. Use PowerShell 7 from the project root and replace the path with
+a local CSV. Redirection replaces `pipeline.log` in the current directory.
 
 ```powershell
 $env:AEROFLOW_LOG_LEVEL = "INFO"
@@ -83,6 +86,28 @@ For example, selecting the same new 100-row file twice completes two sources.
 Silver processes 100 rows and reuses 100. Gold reads 100 unique source rows.
 Wait for `status=completed` before querying the batch.
 
+## Interpret the summary
+
+For a tracked job, `summary` is null until processing ends. Its counts come
+from Gold, including verified reuse. `accepted_rows` excludes quarantine.
+`retained_rows` also excludes exact duplicates. `reused_stages` counts
+reused stage attempts. Failed or interrupted work may have null totals.
+Check `progress` for the last checkpoint and `error` for recovery guidance.
+
+| Code in `summary.alerts` | Meaning |
+| --- | --- |
+| `quarantine` | At least one row went to quarantine. Inspect quality by source. |
+| `high_quarantine` | A new stage had an unusually high quarantine rate. |
+| `slow_processing` | A new stage took unusually long per row. |
+| `failed`, `interrupted` | Check the last stage and execution ID before retrying. |
+
+The two historical alerts compare each new Silver or Gold build with up
+to 20 prior successful builds of that layer, excluding reuse and the current
+execution. A comparable build has half to twice the input rows. With at least
+five samples, a value above the third quartile plus three interquartile ranges
+triggers a warning. Timing comparisons require some variation in prior times.
+Alerts are advisory and stored in `execution_alerts`. They never discard rows.
+
 ## Inspect local history
 
 Opening a catalog adds `executions` and `execution_stages` to
@@ -93,8 +118,9 @@ Python pipeline runs, uploads that reach Bronze and worker jobs, even with
 logging disabled. The worker recovers interrupted jobs at startup. A new
 run or worker startup checks local locks before marking other runs interrupted.
 
-Use the same data root as the CLI or API. Run this Python example from the
-project environment.
+Use the [CLI diagnostics](cli.md#automatic-monitoring) or
+[API endpoints](api.md#read-endpoints) for history, stage details and
+metrics. The following Python example uses the same data root.
 
 ```python
 from pathlib import Path
@@ -127,9 +153,12 @@ Reset with `$env:AEROFLOW_LOG_LEVEL = $null`.
 
 AeroFlow events omit raw rows, filenames, local paths, query strings and
 exception messages. Argument parsing, uv and Uvicorn have separate diagnostics.
-Keep captured output private. File logging is optional. Set
-`$env:AEROFLOW_LOG_DIR = "data/logs"` before launch to write
-`data/logs/aeroflow.jsonl`. The file defaults to INFO and respects
-`AEROFLOW_LOG_LEVEL`. AeroFlow rotates at 5 MiB and keeps three backups.
-An unavailable log directory does not stop processing. Clear the setting
-with `$env:AEROFLOW_LOG_DIR = $null`. Rotation leaves catalog history intact.
+Keep captured output private. With a writable data root, events go to
+`<data-root>/logs/aeroflow.jsonl` by default. Read-only mode creates no
+default log file. The file defaults to INFO and respects `AEROFLOW_LOG_LEVEL`.
+AeroFlow rotates at 5 MiB and keeps three backups. A `log.unavailable`
+warning on stderr lets processing continue if the file is unavailable.
+Set `$env:AEROFLOW_LOG_DIR = "other/logs"` to change the destination,
+`$env:AEROFLOW_LOG_DIR = "off"` to disable file logging, or
+`$env:AEROFLOW_LOG_DIR = $null` to restore the default. These options and
+file rotation leave catalog history intact.

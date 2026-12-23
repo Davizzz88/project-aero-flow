@@ -20,6 +20,7 @@ for a writable API. Python callers pass `data_root` explicitly.
 | `gold/<batch_id>-v2/` | Facts, lineage, quarantine and manifest | Persistent |
 | `catalog.sqlite3` | File metadata, jobs, ordered selections, batch IDs, [execution history and progress](observability.md) | Persistent |
 | `<layer>/ingestion_runs.sqlite3` | Per-layer attempt journal | Persistent |
+| `logs/aeroflow.jsonl` | Structured events for this data root | Rotates at 5 MiB with three backups |
 | `bronze/.ingest-stage-*/` | Copy and staged metadata | Temporary |
 | `silver/.silver-stage-*/duplicates.sqlite3` | Within-source duplicate index | Temporary |
 | `gold/.silver-stage-*/seen.sqlite3` | Cross-source comparison index | Temporary |

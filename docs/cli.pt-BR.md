@@ -89,6 +89,9 @@ uv run aeroflow audit --batch $quarter --month 2026-07 --month 2026-08 --month 2
 
 ## Automação com scripts
 
+Defina `AEROFLOW_LOG_LEVEL=INFO` para receber [eventos estruturados em stderr](observability.pt-BR.md).
+Mantenha stderr separado ao encaminhar stdout para um leitor de JSON.
+
 Em caso de sucesso, cada comando de dados escreve um valor JSON em stdout.
 As datas seguem o formato ISO e os caminhos são strings. Os erros vão para
 stderr. O código de saída 0 indica sucesso, 1 indica falha de processamento

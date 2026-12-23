@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import subprocess
 import sys
@@ -45,7 +46,22 @@ def test_rejects_concurrent_execution(tmp_path):
     assert ingest_local(source, target, "BTS").exists()
 
 
-def test_abrupt_process_exit_is_recovered_on_retry(tmp_path):
+def test_logging_failure_does_not_affect_publication(tmp_path, monkeypatch):
+    class BrokenStream:
+        def write(self, text):
+            raise OSError("log destination unavailable")
+
+    source = tmp_path / "file.csv"
+    source.write_bytes(b"data")
+    monkeypatch.setenv("AEROFLOW_LOG_LEVEL", "DEBUG")
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stderr", BrokenStream())
+        result = ingest_local(source, tmp_path / "bronze", "BTS")
+    assert result.read_bytes() == b"data"
+    assert read_runs(tmp_path / "bronze")[0][0] == "succeeded"
+
+
+def test_abrupt_process_exit_is_recovered_on_retry(tmp_path, monkeypatch, capsys):
     source = tmp_path / "file.csv"
     source.write_bytes(b"data")
     target = tmp_path / "bronze"
@@ -71,7 +87,13 @@ local.ingest_local(Path(sys.argv[1]), Path(sys.argv[2]), 'BTS')
     assert len(list(target.glob(".ingest-stage-*"))) == 1
     assert len(list(target.glob("*.raw"))) == 1
 
+    monkeypatch.setenv("AEROFLOW_LOG_LEVEL", "INFO")
     result = ingest_local(source, target, "BTS")
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    interrupted = next(e for e in events if e["event"] == "run.interrupted")
+    assert interrupted["level"] == "WARNING"
+    assert interrupted["run_id"] != events[-1]["run_id"]
+    assert events[-1]["metadata_recovered"] and events[-1]["reused"]
 
     assert result.read_bytes() == b"data"
     assert result.with_suffix(".json").exists()

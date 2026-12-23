@@ -85,6 +85,9 @@ uv run aeroflow audit --batch $quarter --month 2026-07 --month 2026-08 --month 2
 
 ## Scripting
 
+Set `AEROFLOW_LOG_LEVEL=INFO` for [structured events on stderr](observability.md).
+Keep stderr separate when piping stdout to a JSON reader.
+
 Successful data commands write one JSON value to stdout. Dates use ISO
 format and paths are strings. Errors go to stderr. Exit code 0 indicates
 success, 1 indicates a processing failure and 2 indicates invalid arguments.

@@ -12,11 +12,10 @@ import pyarrow as pa
 from aeroflow.contract_versions import CURRENT_GOLD_VERSION
 from aeroflow.gold.prepare import verify_gold
 from aeroflow.infrastructure.catalog import DIGEST, Catalog, Job
+from aeroflow.infrastructure.observability import bind, event, operation
 from aeroflow.infrastructure.runs import exclusive_lock
 from aeroflow.ingestion.bronze import verify_bronze
 from aeroflow.pipeline import process_bronze
-
-logger = logging.getLogger(__name__)
 
 
 def index_existing(catalog: Catalog) -> None:
@@ -28,9 +27,12 @@ def index_existing(catalog: Catalog) -> None:
         try:
             verify_bronze(path)
             catalog.register_file(path)
-        except OSError, ValueError, KeyError, TypeError:
-            logger.warning(
-                "Skipping invalid Bronze object %s", path.name, exc_info=True
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            event(
+                "bronze.index_failed",
+                logging.WARNING,
+                file_id=path.stem,
+                error_type=type(exc).__name__,
             )
 
     known_batches = catalog.batches()
@@ -49,8 +51,13 @@ def index_existing(catalog: Catalog) -> None:
             TypeError,
             AttributeError,
             pa.ArrowException,
-        ):
-            logger.warning("Skipping invalid Gold batch %s", path.name, exc_info=True)
+        ) as exc:
+            event(
+                "gold.index_failed",
+                logging.WARNING,
+                batch_id=key,
+                error_type=type(exc).__name__,
+            )
 
 
 def _failure_message(exc: Exception) -> str:
@@ -65,15 +72,15 @@ def _failure_message(exc: Exception) -> str:
 
 def _execute(catalog: Catalog, job: Job) -> None:
     try:
-        result = process_bronze(
-            [catalog.bronze_path(key) for key in job.file_ids],
-            catalog.root,
-            starting_gold=lambda: catalog.starting_gold(job.job_id),
-        )
-        catalog.register_batch(result.gold, job.job_id)
-    except Exception as exc:
-        # A failed batch must not stop subsequent jobs or expose local paths.
-        logger.exception("Job %s failed", job.job_id)
+        with operation("job", root=True, job_id=job.job_id, sources=len(job.file_ids)):
+            result = process_bronze(
+                [catalog.bronze_path(key) for key in job.file_ids],
+                catalog.root,
+                starting_gold=lambda: catalog.starting_gold(job.job_id),
+            )
+            catalog.register_batch(result.gold, job.job_id)
+            bind(batch_id=result.batch_id)
+    except Exception as exc:  # noqa: BLE001 - isolate each job from the rest of the queue
         catalog.fail(job.job_id, _failure_message(exc))
 
 
@@ -84,8 +91,8 @@ def _run(catalog: Catalog, stop: Event) -> None:
             if job:
                 _execute(catalog, job)
                 continue
-        except sqlite3.Error:
-            logger.exception("Queue access failed")
+        except sqlite3.Error as exc:
+            event("queue.failed", logging.ERROR, error_type=type(exc).__name__)
         stop.wait(0.25)
 
 
@@ -93,8 +100,10 @@ def _run(catalog: Catalog, stop: Event) -> None:
 def worker(catalog: Catalog) -> Iterator[None]:
     """Hold the OS lock through shutdown. Finish active work and leave queued jobs pending."""
     with exclusive_lock(catalog.root):
-        catalog.recover()
-        index_existing(catalog)
+        with operation("worker.recovery", root=True):
+            for job_id in catalog.recover():
+                event("job.interrupted", logging.WARNING, job_id=job_id)
+            index_existing(catalog)
         stop = Event()
         thread = Thread(target=_run, args=(catalog, stop), name="aeroflow-worker")
         thread.start()

@@ -7,6 +7,9 @@ verificados. O servidor local não tem autenticação nem isolamento entre
 usuários. Execute um único worker do Uvicorn e mantenha o servidor na
 interface de loopback.
 
+Use o cabeçalho de resposta `X-Execution-ID` para localizar a requisição nos
+[logs estruturados](observability.pt-BR.md). Acompanhe a tarefa na fila pelo `job_id`.
+
 ## Processar arquivos localmente
 
 Use um diretório de dados local confiável com suporte a links físicos.

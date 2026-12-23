@@ -1,8 +1,12 @@
 import csv
 import json
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
+from datetime import datetime
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
@@ -37,6 +41,7 @@ def write_csv(path, month, delay):
 @pytest.fixture
 def cli(capsys, monkeypatch):
     monkeypatch.delenv("AEROFLOW_BATCH", raising=False)
+    monkeypatch.delenv("AEROFLOW_LOG_LEVEL", raising=False)
 
     def run(*args):
         assert main(list(args)) == 0
@@ -180,7 +185,8 @@ def test_invalid_options_exit_before_processing(args, monkeypatch, capsys):
     assert captured.out == "" and "error:" in captured.err
 
 
-def test_module_entrypoint_and_failure_output(tmp_path):
+def test_module_entrypoint_and_failure_output(tmp_path, monkeypatch):
+    monkeypatch.delenv("AEROFLOW_LOG_LEVEL", raising=False)
     result = subprocess.run(
         [
             sys.executable,
@@ -198,3 +204,108 @@ def test_module_entrypoint_and_failure_output(tmp_path):
     assert result.returncode == 1
     assert not result.stdout
     assert "aeroflow:" in result.stderr and "Traceback" not in result.stderr
+
+
+def test_pipeline_logs_match_journals_and_distinguish_reuse(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("AEROFLOW_LOG_LEVEL", "info")
+    source = tmp_path / "private-name.csv"
+    write_csv(source, 7, 15)
+    with source.open("a", encoding="utf-8") as stream:
+        stream.write("private-row\n")
+
+    executions = set()
+    attempts = set()
+    for reused in (False, True):
+        assert (
+            main(
+                [
+                    "pipeline",
+                    "--source",
+                    str(source),
+                    "--data-root",
+                    str(tmp_path),
+                    "--description",
+                    "private-description",
+                ]
+            )
+            == 0
+        )
+        captured = capsys.readouterr()
+        batch_id = Path(json.loads(captured.out)["gold"]).name[:64]
+        assert "private-" not in captured.err and str(tmp_path) not in captured.err
+        events = [json.loads(line) for line in captured.err.splitlines()]
+        assert events[0]["event"] == "cli.started"
+        assert events[-1]["event"] == "cli.completed"
+        assert events[-1]["batch_id"] == batch_id
+        assert "run_id" not in events[-1]
+        (execution,) = {e["execution_id"] for e in events}
+        executions.add(UUID(execution))
+        for entry in events:
+            assert (
+                datetime.fromisoformat(entry["timestamp"]).utcoffset().total_seconds()
+                == 0
+            )
+        completed = {
+            e["stage"]: e
+            for e in events
+            if "stage" in e and e["event"].endswith(".completed")
+        }
+        assert set(completed) == {"bronze", "silver", "gold"}
+        assert completed["bronze"]["file_id"] == completed["silver"]["file_id"]
+        assert completed["silver"]["input_rows"] == 2
+        assert (
+            completed["silver"]["accepted_rows"]
+            == completed["gold"]["retained_rows"]
+            == 1
+        )
+        assert (
+            completed["silver"]["quarantine_rows"]
+            == completed["gold"]["quarantine_rows"]
+            == 1
+        )
+        assert completed["gold"]["batch_id"] == batch_id
+        for stage, entry in completed.items():
+            assert entry["reused"] is reused
+            assert entry["duration_seconds"] >= 0
+            attempts.add(entry["run_id"])
+            with closing(
+                sqlite3.connect(tmp_path / stage / "ingestion_runs.sqlite3")
+            ) as db:
+                assert db.execute(
+                    "SELECT status FROM runs WHERE run_id=?", (entry["run_id"],)
+                ).fetchone() == ("succeeded",)
+    assert len(executions) == 2
+    assert len(attempts) == 6
+
+
+def test_structured_cli_failure_omits_path_and_exception_text(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("AEROFLOW_LOG_LEVEL", "ERROR")
+    assert (
+        main(
+            [
+                "pipeline",
+                "--source",
+                str(tmp_path / "missing-private.csv"),
+                "--data-root",
+                str(tmp_path),
+            ]
+        )
+        == 1
+    )
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "missing-private" not in captured.err and "Traceback" not in captured.err
+    events = [json.loads(line) for line in captured.err.splitlines()]
+    assert [e["event"] for e in events] == [
+        "bronze.failed",
+        "pipeline.failed",
+        "cli.failed",
+    ]
+    assert {e["level"] for e in events} == {"ERROR"}
+    assert {e["error_type"] for e in events} == {"FileNotFoundError"}
+    assert len({e["execution_id"] for e in events}) == 1
+    assert "run_id" in events[0] and "run_id" not in events[-1]

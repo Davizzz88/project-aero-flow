@@ -19,7 +19,8 @@ from aeroflow.gold.prepare import Source, prepare_gold
 from aeroflow.gold.quality import quality_report
 from aeroflow.gold.query import DIMENSIONS, rank_metrics, summarize
 from aeroflow.gold.session import GoldSession
-from aeroflow.infrastructure.catalog import Catalog
+from aeroflow.infrastructure.catalog import DIGEST, Catalog
+from aeroflow.infrastructure.observability import bind, log_level, operation
 from aeroflow.ingestion.local import ingest_local
 from aeroflow.pipeline import PipelineInput, run_pipeline_many
 from aeroflow.validation.silver import build_silver
@@ -193,7 +194,13 @@ def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> objec
             for path, desc in zip(args.source, descriptions, strict=True)
         ]
 
-        return asdict(run_pipeline_many(inputs, args.data_root))
+        result = run_pipeline_many(inputs, args.data_root)
+        bind(batch_id=result.batch_id)
+        return asdict(result)
+
+    batch_id = args.batch.name.partition("-")[0]
+    if DIGEST.fullmatch(batch_id):
+        bind(batch_id=batch_id)
 
     if args.command == "audit":
         if bool(args.month) != bool(args.airport_lookup):
@@ -294,8 +301,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        result = _execute(args, parser)
-        print(json.dumps(result, allow_nan=False, default=_encode))
+        with operation("cli", root=True, command=args.command):
+            result = _execute(args, parser)
+            print(json.dumps(result, allow_nan=False, default=_encode))
     except (
         OSError,
         ValueError,
@@ -305,7 +313,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         sqlite3.Error,
         duckdb.Error,
     ) as exc:
-        print(f"aeroflow: {exc}", file=sys.stderr)
+        if log_level() is None:
+            print(f"aeroflow: {exc}", file=sys.stderr)
 
         return 1
 

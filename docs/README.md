@@ -5,7 +5,7 @@
 These five decisions describe the current local pipeline. Each record links
 to the implementation and a test that exercises the behavior.
 
-[Pipeline](pipeline.md) · [CLI](cli.md) · [REST API](api.md) · [Gold contract](gold-contract.md) · [Quarterly validation](multi-month-validation.md) · [CI](ci.md)
+[Pipeline](pipeline.md) · [CLI](cli.md) · [REST API](api.md) · [Gold contract](gold-contract.md) · [Quarterly validation](multi-month-validation.md) · [CI](ci.md) · [Observability](observability.md)
 
 ## 01 · Preserve original bytes in Bronze
 

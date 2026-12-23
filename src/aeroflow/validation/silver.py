@@ -13,6 +13,7 @@ import pyarrow.parquet as pq
 
 from aeroflow.contract_versions import CURRENT_SILVER_VERSION as CONTRACT_VERSION
 from aeroflow.infrastructure.checksum import calculate_sha256
+from aeroflow.infrastructure.observability import bind, operation
 from aeroflow.infrastructure.runs import (
     BATCH_STAGE,
     publish_directory,
@@ -93,6 +94,7 @@ def verify_silver(destination: Path, digest: str) -> dict[str, Any]:
     return manifest
 
 
+@operation("silver", stage="silver")
 def build_silver(source: Path, silver_root: Path, *, batch_size: int = 10_000) -> Path:
     """Validate one verified Bronze CSV and atomically publish a Silver batch.
 
@@ -106,13 +108,21 @@ def build_silver(source: Path, silver_root: Path, *, batch_size: int = 10_000) -
         raise ValueError("batch_size must be positive")
 
     digest = verify_bronze(source)
+    bind(file_id=digest)
     destination = silver_root / f"{digest}-v{CONTRACT_VERSION}"
 
     def publish(stage: Path) -> tuple[Path, str]:
-        if destination.exists():
-            verify_silver(destination, digest)
+        reused = destination.exists()
+        if reused:
+            counts = verify_silver(destination, digest)["counts"]
         else:
-            _build_batch(source, destination, digest, stage, batch_size)
+            counts = _build_batch(source, destination, digest, stage, batch_size)
+        bind(
+            reused=reused,
+            input_rows=counts["input"],
+            accepted_rows=counts["silver"],
+            quarantine_rows=counts["quarantine"],
+        )
         return destination, digest
 
     return run_recorded(
@@ -165,7 +175,7 @@ def _build_batch(
     digest: str,
     stage: Path,
     batch_size: int,
-) -> None:
+) -> dict[str, int]:
     with staging_directory(stage):
         counts = {
             "input": 0,
@@ -292,3 +302,4 @@ def _build_batch(
         )
         verify_silver(stage, digest)
         publish_directory(stage, destination)
+        return counts

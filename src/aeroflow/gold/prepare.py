@@ -16,6 +16,7 @@ from aeroflow.contract_versions import CURRENT_GOLD_VERSION as GOLD_VERSION
 from aeroflow.contract_versions import CURRENT_SILVER_VERSION as CONTRACT_VERSION
 from aeroflow.contract_versions import GoldContract, gold_contract
 from aeroflow.infrastructure.checksum import calculate_sha256
+from aeroflow.infrastructure.observability import bind, operation
 from aeroflow.infrastructure.runs import (
     BATCH_STAGE,
     publish_directory,
@@ -158,6 +159,7 @@ def verify_gold(destination: Path, batch_id: str | None = None) -> dict[str, Any
     return manifest
 
 
+@operation("gold", stage="gold")
 def prepare_gold(sources: Sequence[Source], gold_root: Path) -> Path:
     """Publish one verified, exactly deduplicated fact set and its lineage.
 
@@ -228,12 +230,23 @@ def prepare_gold(sources: Sequence[Source], gold_root: Path) -> Path:
 
     batch_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     destination = gold_root / f"{batch_id}-v{GOLD_VERSION}"
+    bind(batch_id=batch_id)
 
     def publish(stage: Path) -> tuple[Path, str]:
-        if destination.exists():
-            verify_gold(destination, batch_id)
+        reused = destination.exists()
+        if reused:
+            counts = verify_gold(destination, batch_id)["counts"]
         else:
-            _prepare(verified, identity, batch_id, destination, stage, contract)
+            counts = _prepare(
+                verified, identity, batch_id, destination, stage, contract
+            )
+        bind(
+            reused=reused,
+            input_rows=counts["input"],
+            quarantine_rows=counts["quarantine"],
+            retained_rows=counts["retained"],
+            excluded_exact_duplicates=counts["excluded_exact_duplicates"],
+        )
         return destination, batch_id
 
     return run_recorded(
@@ -287,7 +300,7 @@ def _prepare(
     destination: Path,
     stage: Path,
     contract: GoldContract,
-) -> None:
+) -> dict[str, int]:
     counts: dict[str, int] = dict.fromkeys(COUNT_FIELDS, 0)
     header_set: set[str] | None = None
     source_counts: dict[str, dict[str, int]] = {}
@@ -410,3 +423,4 @@ def _prepare(
         )
         verify_gold(stage, batch_id)
         publish_directory(stage, destination)
+        return counts

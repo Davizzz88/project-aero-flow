@@ -56,6 +56,77 @@ def cli(capsys, monkeypatch):
     return run
 
 
+def test_interactive_pipeline_automatically_reports_to_stderr(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.delenv("AEROFLOW_LOG_LEVEL", raising=False)
+    monkeypatch.delenv("AEROFLOW_LOG_DIR", raising=False)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    source = write_csv(tmp_path / "private.csv", 7, 15)
+    args = ["pipeline", "--source", source, "--data-root", str(tmp_path)]
+    assert main(args) == 0
+    out, err = capsys.readouterr()
+    assert set(json.loads(out)) == {"sources", "gold"}
+    assert "Silver 1/1 started" in err and "Gold completed" in err
+    assert "rows 1" in err and "Input 1 | accepted 1" in err
+    log = tmp_path / "logs" / "aeroflow.jsonl"
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    assert (
+        events[0]["event"] == "cli.started" and events[-1]["event"] == "cli.completed"
+    )
+    (totals,) = [e for e in events if e["event"] == "execution.summary"]
+    assert totals["retained_rows"] == 1 and totals["execution_id"] in err
+    assert "private.csv" not in log.read_text() and "private.csv" not in err
+    assert main(args) == 0
+    assert "reused stages 3" in capsys.readouterr().err
+
+
+def test_diagnostic_commands_are_optional_and_do_not_record_more_runs(
+    cli, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AEROFLOW_LOG_DIR", "off")
+    args = ("--data-root", str(tmp_path))
+    source = write_csv(tmp_path / "a.csv", 7, 15)
+    cli("pipeline", "--source", source, *args)
+    (item,) = cli("history", *args)
+    assert item["summary"]["input_rows"] == 1
+    detail = cli("execution", item["execution_id"], *args)
+    assert [s["stage"] for s in detail.pop("stages")] == ["bronze", "silver", "gold"]
+    assert item == detail
+    assert cli("metrics", *args)["executions"][0]["executions"] == 1
+    assert cli("history", "--offset", "1", *args) == []
+    assert not (tmp_path / "logs").exists()
+
+
+def test_unavailable_log_warns_once_without_losing_output(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.delenv("AEROFLOW_LOG_LEVEL", raising=False)
+    monkeypatch.setenv("AEROFLOW_LOG_DIR", str(tmp_path / "private"))
+    (tmp_path / "private").write_text("occupied")
+    source = write_csv(tmp_path / "a.csv", 7, 15)
+    assert main(["pipeline", "--source", source, "--data-root", str(tmp_path)]) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(err)["event"] == "log.unavailable" and "private" not in err
+    assert Path(json.loads(out)["gold"]).is_dir()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["history", "--limit", "0"],
+        ["history", "--offset", "-1"],
+        ["execution", "a" * 32],
+        ["history", "--offset", str(2**63)],
+    ],
+)
+def test_invalid_diagnostic_request(tmp_path, capsys, args):
+    Catalog(tmp_path)
+    assert main([*args, "--data-root", str(tmp_path)]) == 1
+    out, err = capsys.readouterr()
+    assert not out and "Traceback" not in err
+
+
 def test_stage_commands_and_pipeline_reuse_the_same_batch(cli, tmp_path):
     source = write_csv(tmp_path / "July flights.csv", 7, 15)
     output = ("--data-root", str(tmp_path / "output"))
@@ -256,6 +327,9 @@ def test_pipeline_logs_match_journals_and_distinguish_reuse(
         assert set(completed) == {"bronze", "silver", "gold"}
         store = Catalog(tmp_path).operations
         (saved,) = store.history(execution_id=execution)
+        assert saved["summary"]["quarantine_rate"] == 0.5
+        assert saved["summary"]["alerts"] == ["quarantine"]
+        assert saved["summary"]["reused_stages"] == (3 if reused else 0)
         assert saved["batch_id"] == batch_id
         assert [row["run_id"] for row in store.stages(execution)] == [
             completed[layer]["run_id"] for layer in ("bronze", "silver", "gold")

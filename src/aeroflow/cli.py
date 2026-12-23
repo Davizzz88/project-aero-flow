@@ -20,7 +20,14 @@ from aeroflow.gold.quality import quality_report
 from aeroflow.gold.query import DIMENSIONS, rank_metrics, summarize
 from aeroflow.gold.session import GoldSession
 from aeroflow.infrastructure.catalog import DIGEST, Catalog
-from aeroflow.infrastructure.observability import bind, log_level, operation
+from aeroflow.infrastructure.observability import (
+    Field,
+    bind,
+    listen,
+    log_level,
+    log_root,
+    operation,
+)
 from aeroflow.ingestion.local import ingest_local
 from aeroflow.pipeline import PipelineInput, run_pipeline_many
 from aeroflow.validation.silver import build_silver
@@ -85,6 +92,17 @@ def _parser() -> argparse.ArgumentParser:
     pipeline.add_argument(
         "--description", action="append", help="Supply once per CSV, in input order"
     )
+
+    commands.add_parser("metrics", parents=[write], help="Show catalog metrics")
+    history = commands.add_parser(
+        "history", parents=[write], help="List recent executions"
+    )
+    history.add_argument("--limit", type=int, default=50, help="1 to 1000 executions")
+    history.add_argument("--offset", type=int, default=0)
+    detail = commands.add_parser(
+        "execution", parents=[write], help="Inspect a recorded execution and its stages"
+    )
+    detail.add_argument("execution_id")
 
     read = argparse.ArgumentParser(add_help=False)
     batch = os.getenv("AEROFLOW_BATCH")
@@ -158,6 +176,18 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _execute(args: argparse.Namespace, parser: argparse.ArgumentParser) -> object:
+    if args.command in {"metrics", "history", "execution"}:
+        if not (args.data_root / "catalog.sqlite3").is_file():
+            raise ValueError("No catalog found under the selected data root")
+        store = Catalog(args.data_root).operations
+        if args.command == "metrics":
+            return store.metrics()
+        if args.command == "history":
+            return store.history(limit=args.limit, offset=args.offset)
+        detail = store.detail(args.execution_id)
+        if detail is None:
+            raise ValueError("Unknown execution ID")
+        return detail
     if args.command == "ingest":
         description = (
             args.description
@@ -301,12 +331,77 @@ def _encode(value: object) -> str:
     raise TypeError(f"Cannot serialize {type(value).__name__}")
 
 
+class _Terminal:
+    """Render existing events without polling SQLite or writing to stdout."""
+
+    def __init__(self) -> None:
+        self.source = 0
+
+    def __call__(self, name: str, fields: dict[str, Field]) -> None:
+        layer = fields.get("stage")
+        if name == "source.selected":
+            self.source += 1
+            return
+        rows = fields.get("input_rows")
+        if name == "execution.summary":
+            duration = fields["duration_seconds"]
+            lines = [
+                f"Completed in {duration:.2f}s | execution {fields['execution_id']}",
+                f"Sources {fields['sources']} | reused stages {fields['reused_stages']}",
+            ]
+            if rows is not None:
+                lines.append(
+                    f"Input {rows} | accepted {fields['accepted_rows']} | quarantined {fields['quarantine_rows']}"
+                )
+            if (rate := fields.get("quarantine_rate")) is not None:
+                lines.append(f"Quarantine rate {rate:.4%}")
+            if fields.get("retained_rows") is not None:
+                lines.append(
+                    f"Retained {fields['retained_rows']} | exact duplicates excluded {fields['excluded_exact_duplicates']}"
+                )
+            if isinstance(alerts := fields.get("alerts"), list) and alerts:
+                lines.append(f"Alerts | {', '.join(alerts)}")
+            text = "\n".join(lines)
+        elif layer and name == f"{layer}.started":
+            source = (
+                f" {self.source}/{fields['sources']}"
+                if layer == "silver" and self.source
+                else ""
+            )
+            text = f"{str(layer).title()}{source} started"
+        elif name == "stage.progress":
+            text = f"{str(layer).title()} | rows {rows} | quarantined {fields['quarantine_rows']}"
+        elif layer and name == f"{layer}.completed":
+            state = "reused" if fields.get("reused") else "completed"
+            text = f"{str(layer).title()} {state} in {fields['duration_seconds']:.2f}s"
+        elif name in {"cli.failed", "cli.interrupted", "summary.unavailable"}:
+            text = f"{name} | execution {fields['execution_id']}"
+        else:
+            return
+        print(text, file=sys.stderr, flush=True)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
 
     try:
-        with operation("cli", root=True, command=args.command):
+        root = (
+            args.data_root.absolute()
+            if args.command in {"pipeline", "ingest", "silver", "gold"}
+            else None
+        )
+        interactive = (
+            root is not None
+            and sys.stderr is not None
+            and sys.stderr.isatty()
+            and log_level() is None
+        )
+        with (
+            log_root(root),
+            listen(_Terminal() if interactive else None),
+            operation("cli", root=True, command=args.command),
+        ):
             result = _execute(args, parser)
             print(json.dumps(result, allow_nan=False, default=_encode))
     except (

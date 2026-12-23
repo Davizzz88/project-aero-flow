@@ -1,8 +1,8 @@
-<p align="center"><a href="../README.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <strong>English</strong> &nbsp;·&nbsp; <a href="ci.pt-BR.md">Português (Brasil)</a></p>
+<p align="center"><a href="../../README.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <strong>English</strong> &nbsp;·&nbsp; <a href="../pt-BR/ci.md">Português (Brasil)</a></p>
 
 # Continuous integration
 
-The [CI workflow](../.github/workflows/ci.yml) runs on pull requests targeting
+The [CI workflow](../../.github/workflows/ci.yml) runs on pull requests targeting
 `main`, on pushes to `main` and on manual runs. The README badge tracks
 pushes to `main`. To check a proposed change, open **Checks** on its pull request.
 
@@ -32,7 +32,7 @@ uv run --locked mypy --strict --follow-imports=silent --ignore-missing-imports s
 uv run --locked python scripts/run_pytest.py -q -rs
 ```
 
-The [test runner](../scripts/run_pytest.py) replaces `.pytest-output/pytest.log`
+The [test runner](../../scripts/run_pytest.py) replaces `.pytest-output/pytest.log`
 and creates a directory under `.pytest-runs/` for each run. It rejects
 `--basetemp` overrides and reports cleanup failures. An abrupt exit can
 leave temporary files behind. Check the skip reasons printed by `-rs`.

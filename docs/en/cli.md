@@ -1,4 +1,4 @@
-<p align="center"><a href="../README.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <strong>English</strong> &nbsp;·&nbsp; <a href="cli.pt-BR.md">Português (Brasil)</a></p>
+<p align="center"><a href="../../README.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <strong>English</strong> &nbsp;·&nbsp; <a href="../pt-BR/cli.md">Português (Brasil)</a></p>
 
 # AeroFlow command-line guide
 

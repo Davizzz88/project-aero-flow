@@ -1,8 +1,8 @@
-<p align="center"><a href="../README.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <strong>English</strong> &nbsp;·&nbsp; <a href="pipeline.pt-BR.md">Português (Brasil)</a></p>
+<p align="center"><a href="../../README.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <strong>English</strong> &nbsp;·&nbsp; <a href="../pt-BR/pipeline.md">Português (Brasil)</a></p>
 
 # Pipeline and data contracts
 
-The [CLI](cli.md) and [API](api.md) share the [Python pipeline](../src/aeroflow/pipeline.py).
+The [CLI](cli.md) and [API](api.md) share the [Python pipeline](../../src/aeroflow/pipeline.py).
 The CLI processes local files synchronously. HTTP uploads publish Bronze
 first. A queued job continues from those objects through Silver and Gold.
 Both paths register the results in the same catalog when they share a root.
@@ -26,7 +26,7 @@ for a writable API. Python callers pass `data_root` explicitly.
 | `gold/.silver-stage-*/seen.sqlite3` | Cross-source comparison index | Temporary |
 | DuckDB connection and views | Query state and aggregates | Session only |
 
-The [catalog](../src/aeroflow/infrastructure/catalog.py) stores a `file_id`
+The [catalog](../../src/aeroflow/infrastructure/catalog.py) stores a `file_id`
 equal to the SHA-256 of the original file. A `job_id` identifies one HTTP
 submission. The `job_files` table preserves order and repeated selections.
 A `batch_id` identifies the Gold contract, source selection, repeated copies
@@ -43,14 +43,14 @@ of the catalog.
 
 Acquire the [BTS archives](multi-month-validation.md#reproduce-the-selection)
 separately. The pipeline expects extracted CSVs. The optional
-[`extract_csv`](../src/aeroflow/ingestion/archives.py) helper selects one
+[`extract_csv`](../../src/aeroflow/ingestion/archives.py) helper selects one
 named regular CSV from a ZIP, checks the uncompressed byte limit, rejects
 unsafe paths and reserved device names, and writes the basename to the
 destination without replacing files. Preserve the archive separately if needed.
 
-[`ingest_local`](../src/aeroflow/ingestion/local.py) hashes the source,
+[`ingest_local`](../../src/aeroflow/ingestion/local.py) hashes the source,
 stages a copy and checks the copied hash, source size and modification time.
-The [copy helper](../src/aeroflow/ingestion/bronze.py) uses an exclusive
+The [copy helper](../../src/aeroflow/ingestion/bronze.py) uses an exclusive
 hard link for publication. Ingestion verifies any existing object before reuse.
 
 The JSON stores original filename, description, byte count, checksum, object
@@ -61,17 +61,17 @@ separately. If the second step fails, retry the same content to repair the pair.
 
 ## Silver v7
 
-[`build_silver`](../src/aeroflow/validation/silver.py) verifies the Bronze
+[`build_silver`](../../src/aeroflow/validation/silver.py) verifies the Bronze
 object and adjacent metadata, then rechecks the source hash after processing.
 It reads UTF-8 CSVs in batches of 10,000 records by default. The header must
-contain each of the 19 [selected columns](../src/aeroflow/validation/profile.py)
+contain each of the 19 [selected columns](../../src/aeroflow/validation/profile.py)
 exactly once. Duplicate names anywhere in the header, missing columns, invalid
 encoding or a CSV parsing error abort the batch. Extra columns remain in Bronze.
 
 ### Field rules
 
-The [Arrow schemas](../src/aeroflow/validation/silver_schema.py) define accepted
-and quarantined records. The [v7 field rules](../src/aeroflow/validation/silver_v7_field_rules.py)
+The [Arrow schemas](../../src/aeroflow/validation/silver_schema.py) define accepted
+and quarantined records. The [v7 field rules](../../src/aeroflow/validation/silver_v7_field_rules.py)
 also govern Gold v2 quality attribution.
 
 | Fields | Interpretation |
@@ -123,18 +123,18 @@ every directory under Silver.
 
 `profile_flights` counts flag combinations and blank values per group in
 memory. Its reader skips blank lines. Silver preserves blank records in
-quarantine. [Flag assessment](../src/aeroflow/validation/flag_checks.py)
+quarantine. [Flag assessment](../../src/aeroflow/validation/flag_checks.py)
 labels each status field with an issue code (`none`, `missing` or
 `unrecognized`). The optional
-[partition helper](../src/aeroflow/validation/flag_partition.py) separates
+[partition helper](../../src/aeroflow/validation/flag_partition.py) separates
 missing or unrecognized flags from rows with both flags set for review.
 Those in-memory groups describe two fields only. Silver applies the full
 contract above.
 
 ## Publication and recovery
 
-Each layer uses the shared [run journal](../src/aeroflow/infrastructure/runs.py)
-and [checksum implementation](../src/aeroflow/infrastructure/checksum.py).
+Each layer uses the shared [run journal](../../src/aeroflow/infrastructure/runs.py)
+and [checksum implementation](../../src/aeroflow/infrastructure/checksum.py).
 An OS lock allows one writer per layer directory. The `runs` table records
 start, finish, status, source, description, checksum, object and failure type
 when available. Failures before locking or journal initialization can leave

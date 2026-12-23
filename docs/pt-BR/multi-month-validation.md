@@ -1,4 +1,4 @@
-<p align="center"><a href="../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="multi-month-validation.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
+<p align="center"><a href="../../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="../en/multi-month-validation.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
 
 # Validação de vários meses — julho a setembro de 2026
 
@@ -71,7 +71,7 @@ registros em quarentena, zero duplicatas exatas e zero chaves candidatas repetid
 
 O cálculo trimestral usa a soma dos numeradores e a soma dos denominadores.
 Um voo desviado pode entrar na população de partidas. A população de chegadas
-exclui cancelamentos e desvios. Consulte o [contrato de Gold](gold-contract.pt-BR.md)
+exclui cancelamentos e desvios. Consulte o [contrato de Gold](gold-contract.md)
 para entender o limite de 15 minutos, os critérios de elegibilidade e os percentis.
 
 ## Sobreposição controlada
@@ -135,4 +135,4 @@ A raiz de dados temporária foi removida em seguida.
 
 ---
 
-[API](api.pt-BR.md) · [CLI](cli.pt-BR.md) · [Pipeline](pipeline.pt-BR.md) · [Gold](gold-contract.pt-BR.md)
+[API](api.md) · [CLI](cli.md) · [Pipeline](pipeline.md) · [Gold](gold-contract.md)

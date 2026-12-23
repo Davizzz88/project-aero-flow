@@ -1,4 +1,4 @@
-<p align="center"><a href="../README.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <strong>English</strong> &nbsp;·&nbsp; <a href="api.pt-BR.md">Português (Brasil)</a></p>
+<p align="center"><a href="../../README.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <strong>English</strong> &nbsp;·&nbsp; <a href="../pt-BR/api.md">Português (Brasil)</a></p>
 
 # AeroFlow REST API
 
@@ -51,7 +51,7 @@ All paths below are under `/api/v1`.
 ### Input and execution contracts
 
 - Send one UTF-8 CSV as multipart form data per upload. Use the original
-  BTS header with all [required columns](../src/aeroflow/validation/profile.py)
+  BTS header with all [required columns](../../src/aeroflow/validation/profile.py)
   and at least one record. The upload checks the filename, header and presence
   of data. Silver performs full row validation and quarantine during processing.
 - The default file limit is 512 MiB. Set `AEROFLOW_MAX_UPLOAD_BYTES` to a

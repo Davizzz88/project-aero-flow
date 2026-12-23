@@ -1,4 +1,4 @@
-<p align="center"><a href="../README.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <strong>English</strong> &nbsp;·&nbsp; <a href="gold-contract.pt-BR.md">Português (Brasil)</a></p>
+<p align="center"><a href="../../README.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <strong>English</strong> &nbsp;·&nbsp; <a href="../pt-BR/gold-contract.md">Português (Brasil)</a></p>
 
 # Gold v2 analytical contract
 
@@ -38,8 +38,8 @@ For every source and for the whole batch, `input = silver + quarantine`
 and `silver = retained + excluded_exact_duplicates`. Verification precedes
 [publication and reuse](pipeline.md#publication-and-recovery).
 
-The [contract registry](../src/aeroflow/contract_versions.py) binds Gold v2
-to Silver v7 and [fixed reader schemas](../src/aeroflow/gold/contract_v2_schemas.py).
+The [contract registry](../../src/aeroflow/contract_versions.py) binds Gold v2
+to Silver v7 and [fixed reader schemas](../../src/aeroflow/gold/contract_v2_schemas.py).
 This permits reading verified v2 data if the Silver writer evolves. Creating
 a v2 batch still requires compatible writer schemas. Unsupported versions
 fail closed.
@@ -152,7 +152,7 @@ isolation and cannot be shared across threads. Standalone `summarize` and
 
 ## Typed results and monthly audit
 
-The [result types](../src/aeroflow/gold/results.py) describe the existing
+The [result types](../../src/aeroflow/gold/results.py) describe the existing
 dictionary keys. `SummaryRow` contains required measures and optional grouping
 dimensions. An airport role is present when requested. Empty aggregate
 populations can produce null code lists, rates and quantiles. Ranking summary
@@ -161,7 +161,7 @@ accepts the original partial dictionaries. `QualityReport` maps each digest
 and the overall total to `QualityCounts`. All these results remain plain
 dictionaries in both standalone calls and sessions.
 
-[`audit_months`](../src/aeroflow/gold/audit.py) verifies a Gold batch and
+[`audit_months`](../../src/aeroflow/gold/audit.py) verifies a Gold batch and
 an explicitly supplied BTS airport lookup. It requires exactly the requested
 set of months among retained observations. Use the first day of each month.
 The audit checks the delay populations, denominators, null-rate behavior,

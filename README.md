@@ -25,7 +25,7 @@ back to its source row and check which observations went into each measure.
 
 A delay of **15 minutes** counts toward the rate. A diverted flight can
 have a valid departure time but falls outside the arrival delay calculation.
-The [quarterly validation](docs/multi-month-validation.md) includes the
+The [quarterly validation](docs/en/multi-month-validation.md) includes the
 source CSVs, monthly calculations and quality checks.
 
 ## Quick start
@@ -38,7 +38,7 @@ uv sync --locked
 uv run aeroflow --help
 ```
 
-Download a [BTS monthly file](docs/multi-month-validation.md#reproduce-the-selection)
+Download a [BTS monthly file](docs/en/multi-month-validation.md#reproduce-the-selection)
 and extract its CSV. Set `$source` to the local file. Use a filesystem
 with hard links, locking and atomic renames.
 
@@ -83,17 +83,18 @@ src/aeroflow/
 
 | I want to… | Guide |
 | --- | --- |
-| Explore the flow and local files | [Interactive map in Portuguese](docs/fluxo-de-dados.html) · Download the HTML and open it in a browser |
-| Understand ingestion, Silver and recovery | [Pipeline and data contracts](docs/pipeline.md) |
-| Build, query or time a batch in the terminal | [CLI](docs/cli.md) |
-| Upload files, monitor jobs or query batches | [REST API](docs/api.md) |
-| Interpret rates, exclusions, quantiles and rankings | [Gold analytical contract](docs/gold-contract.md) |
-| Reproduce the three-month audit | [Quarterly validation](docs/multi-month-validation.md) |
-| Trace a request and monitor a job across stages | [Logs, progress and operational metrics](docs/observability.md) |
-| Reproduce checks and investigate failures | [Continuous integration](docs/ci.md) |
+| Understand the technical choices | [Architecture decisions](docs/en/architecture-decisions.md) |
+| Explore the flow and local files | [Interactive map](docs/html/data-flow.html) · Keep the entire [docs/html](docs/html) folder together and open the HTML locally |
+| Understand ingestion, Silver and recovery | [Pipeline and data contracts](docs/en/pipeline.md) |
+| Build, query or time a batch in the terminal | [CLI](docs/en/cli.md) |
+| Upload files, monitor jobs or query batches | [REST API](docs/en/api.md) |
+| Interpret rates, exclusions, quantiles and rankings | [Gold analytical contract](docs/en/gold-contract.md) |
+| Reproduce the three-month audit | [Quarterly validation](docs/en/multi-month-validation.md) |
+| Trace a request and monitor a job across stages | [Logs, progress and operational metrics](docs/en/observability.md) |
+| Reproduce checks and investigate failures | [Continuous integration](docs/en/ci.md) |
 
 > [!IMPORTANT]
-> The [local API](docs/api.md#process-files-locally) is for one user and has no authentication.
+> The [local API](docs/en/api.md#process-files-locally) is for one user and has no authentication.
 > Keep the server on `127.0.0.1`.
 
 ## Tests and quality
@@ -106,7 +107,7 @@ synthetic data and runs without a BTS download.
 uv run --locked python scripts/run_pytest.py -q -rs
 ```
 
-See the [CI guide](docs/ci.md) to reproduce all four checks, find the logs
+See the [CI guide](docs/en/ci.md) to reproduce all four checks, find the logs
 and understand what blocks a merge.
 
 Keep raw data, generated artifacts, logs and local settings outside version

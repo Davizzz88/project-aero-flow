@@ -25,7 +25,7 @@ registro até a linha de origem e conferir o que entrou em cada cálculo.
 
 Um atraso de **15 minutos** já entra no indicador. Um voo desviado pode
 ter um horário de partida válido, mas não entra no cálculo de atraso na
-chegada. A [validação trimestral](docs/multi-month-validation.pt-BR.md)
+chegada. A [validação trimestral](docs/pt-BR/multi-month-validation.md)
 apresenta os CSVs de origem, os cálculos mensais e as verificações de qualidade.
 
 ## Início rápido
@@ -38,7 +38,7 @@ uv sync --locked
 uv run aeroflow --help
 ```
 
-Baixe um [arquivo mensal do BTS](docs/multi-month-validation.pt-BR.md#como-reproduzir-a-seleção)
+Baixe um [arquivo mensal do BTS](docs/pt-BR/multi-month-validation.md#como-reproduzir-a-seleção)
 e extraia o CSV. Ajuste `$source` para o caminho local. Use um sistema de
 arquivos com suporte a links físicos, bloqueios e renomeações atômicas.
 
@@ -83,17 +83,18 @@ src/aeroflow/
 
 | Quero… | Guia |
 | --- | --- |
-| Explorar o fluxo e os arquivos locais | [Mapa interativo](docs/fluxo-de-dados.html) · Baixe o HTML e abra no navegador |
-| Entender a ingestão, a Silver e a recuperação | [Pipeline e contratos de dados](docs/pipeline.pt-BR.md) |
-| Processar, consultar ou medir tempos pelo terminal | [CLI](docs/cli.pt-BR.md) |
-| Enviar arquivos, acompanhar tarefas ou consultar lotes | [API REST](docs/api.pt-BR.md) |
-| Interpretar taxas, exclusões, quantis e classificações | [Contrato analítico de Gold](docs/gold-contract.pt-BR.md) |
-| Reproduzir a auditoria com três meses | [Validação trimestral](docs/multi-month-validation.pt-BR.md) |
-| Rastrear uma requisição e acompanhar uma tarefa entre as camadas | [Logs, progresso e métricas operacionais](docs/observability.pt-BR.md) |
-| Reproduzir os checks e investigar falhas | [Integração contínua](docs/ci.pt-BR.md) |
+| Entender as escolhas técnicas | [Decisões de arquitetura](docs/pt-BR/architecture-decisions.md) |
+| Explorar o fluxo e os arquivos locais | [Mapa interativo](docs/html/fluxo-de-dados.html) · Abra o HTML com a pasta [docs/html](docs/html) completa no seu computador |
+| Entender a ingestão, a Silver e a recuperação | [Pipeline e contratos de dados](docs/pt-BR/pipeline.md) |
+| Processar, consultar ou medir tempos pelo terminal | [CLI](docs/pt-BR/cli.md) |
+| Enviar arquivos, acompanhar tarefas ou consultar lotes | [API REST](docs/pt-BR/api.md) |
+| Interpretar taxas, exclusões, quantis e classificações | [Contrato analítico de Gold](docs/pt-BR/gold-contract.md) |
+| Reproduzir a auditoria com três meses | [Validação trimestral](docs/pt-BR/multi-month-validation.md) |
+| Rastrear uma requisição e acompanhar uma tarefa entre as camadas | [Logs, progresso e métricas operacionais](docs/pt-BR/observability.md) |
+| Reproduzir os checks e investigar falhas | [Integração contínua](docs/pt-BR/ci.md) |
 
 > [!IMPORTANT]
-> A [API local](docs/api.pt-BR.md#processar-arquivos-localmente) é de uso individual e não exige autenticação.
+> A [API local](docs/pt-BR/api.md#processar-arquivos-localmente) é de uso individual e não exige autenticação.
 > Mantenha o servidor em `127.0.0.1`.
 
 ## Testes e qualidade
@@ -106,7 +107,7 @@ sintéticos e dispensa o download de arquivos do BTS.
 uv run --locked python scripts/run_pytest.py -q -rs
 ```
 
-Consulte o [guia de CI](docs/ci.pt-BR.md) para reproduzir os quatro checks,
+Consulte o [guia de CI](docs/pt-BR/ci.md) para reproduzir os quatro checks,
 localizar os logs e entender o que bloqueia um merge.
 
 Mantenha os dados, artefatos gerados, logs e configurações locais fora do

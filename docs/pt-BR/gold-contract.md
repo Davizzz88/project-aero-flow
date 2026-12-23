@@ -1,10 +1,10 @@
-<p align="center"><a href="../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="gold-contract.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
+<p align="center"><a href="../../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="../en/gold-contract.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
 
 # Contrato analítico de Gold v2
 
 ## Entrada e remoção de duplicatas exatas
 
-Gold combina [pares de Bronze e Silver v7](pipeline.pt-BR.md) selecionados
+Gold combina [pares de Bronze e Silver v7](pipeline.md) selecionados
 explicitamente. Cada registro deve aparecer uma única vez no arquivo Silver
 ou de quarentena correspondente, com o hash da fonte e a posição corretos.
 Antes do processamento, Gold verifica os objetos Bronze, os metadados,
@@ -37,10 +37,10 @@ Os **conjuntos** de colunas das fontes devem coincidir. A ordem pode variar.
 
 Para cada fonte e para o lote inteiro, valem `input = silver + quarantine`
 e `silver = retained + excluded_exact_duplicates`. A verificação ocorre
-antes da [publicação e reutilização](pipeline.pt-BR.md#publicação-e-recuperação).
+antes da [publicação e reutilização](pipeline.md#publicação-e-recuperação).
 
-O [registro de contratos](../src/aeroflow/contract_versions.py) vincula
-Gold v2 a Silver v7 e a [esquemas fixos de leitura](../src/aeroflow/gold/contract_v2_schemas.py).
+O [registro de contratos](../../src/aeroflow/contract_versions.py) vincula
+Gold v2 a Silver v7 e a [esquemas fixos de leitura](../../src/aeroflow/gold/contract_v2_schemas.py).
 Isso permite ler dados verificados da v2 mesmo que o código de escrita de
 Silver evolua. A criação de um lote v2 ainda exige esquemas de escrita
 compatíveis. Versões sem suporte são rejeitadas.
@@ -153,7 +153,7 @@ with GoldSession(result.gold) as session:
     quality = session.quality_report()
 ```
 
-A [API REST](api.pt-BR.md) e a [CLI](cli.pt-BR.md) usam os mesmos cálculos.
+A [API REST](api.md) e a [CLI](cli.md) usam os mesmos cálculos.
 `GoldSession` verifica o lote ao abrir a sessão e reutiliza uma conexão DuckDB.
 Mantenha os arquivos do lote inalterados até fechar a sessão. A sessão não
 oferece isolamento por snapshot e não pode ser compartilhada entre threads.
@@ -161,7 +161,7 @@ Fora da sessão, `summarize` e `quality_report` verificam o lote a cada chamada.
 
 ## Resultados tipados e auditoria mensal
 
-Os [tipos de resultado](../src/aeroflow/gold/results.py) descrevem as chaves
+Os [tipos de resultado](../../src/aeroflow/gold/results.py) descrevem as chaves
 dos dicionários existentes. `SummaryRow` contém medidas obrigatórias e
 dimensões de agrupamento opcionais. O papel do aeroporto aparece quando
 solicitado. Populações vazias podem produzir listas de códigos, taxas e
@@ -171,7 +171,7 @@ dicionários parciais originais. `QualityReport` associa cada hash e o total
 geral a `QualityCounts`. Todos os resultados continuam sendo dicionários
 comuns em chamadas avulsas e em sessões.
 
-[`audit_months`](../src/aeroflow/gold/audit.py) verifica um lote Gold e uma
+[`audit_months`](../../src/aeroflow/gold/audit.py) verifica um lote Gold e uma
 tabela de aeroportos do BTS fornecida explicitamente. Os meses das observações
 mantidas devem corresponder exatamente ao conjunto solicitado. Use o primeiro
 dia de cada mês. A auditoria confere as populações de atraso, os denominadores,
@@ -191,8 +191,8 @@ para essa seleção. O hash da referência identifica a tabela usada para
 verificar a presença dos IDs, sem comprovar validade histórica. Um mês com
 todas as linhas em quarentena fica ausente da seleção mantida. As contagens
 de quarentena e atribuições provisórias permanecem separadas das métricas
-mensais. Consulte o [exemplo completo](multi-month-validation.pt-BR.md).
+mensais. Consulte o [exemplo completo](multi-month-validation.md).
 
 ---
 
-[API](api.pt-BR.md) · [CLI](cli.pt-BR.md) · [Pipeline](pipeline.pt-BR.md) · [Validação trimestral](multi-month-validation.pt-BR.md)
+[API](api.md) · [CLI](cli.md) · [Pipeline](pipeline.md) · [Validação trimestral](multi-month-validation.md)

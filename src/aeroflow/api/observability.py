@@ -2,13 +2,15 @@ import logging
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from math import ceil
+from pathlib import Path
 from threading import Lock
 from time import perf_counter
 
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from aeroflow.infrastructure.observability import event, execution
+from aeroflow.infrastructure.observability import event, execution, log_root
 
 
 @dataclass
@@ -61,9 +63,10 @@ class HttpMetrics:
 class RequestLog:
     """Trace the full response, including requests rejected before routing."""
 
-    def __init__(self, app: ASGIApp, metrics: HttpMetrics):
+    def __init__(self, app: ASGIApp, metrics: HttpMetrics, root: Path | None):
         self.app = app
         self.metrics = metrics
+        self.root = root
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -75,7 +78,7 @@ class RequestLog:
         if method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"}:
             method = "OTHER"
 
-        with execution(root=True, method=method) as execution_id:
+        with log_root(self.root), execution(root=True, method=method) as execution_id:
             start = perf_counter()
             event("http.started", logging.DEBUG)
 
@@ -98,7 +101,9 @@ class RequestLog:
                 failed = status >= 500 or error_type is not None
                 duration = perf_counter() - start
                 self.metrics.record(method, route, status, duration)
-                event(
+                # File rotation may wait for another process. Keep the event loop free.
+                await run_in_threadpool(
+                    event,
                     "http.failed" if failed else "http.completed",
                     logging.ERROR if failed else logging.INFO,
                     route=route,

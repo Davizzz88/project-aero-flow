@@ -21,6 +21,7 @@ com o mesmo diretório. Em Python, passe `data_root` explicitamente.
 | `gold/<batch_id>-v2/` | Fatos, linhagem, quarentena e manifesto | Persistente |
 | `catalog.sqlite3` | Metadados dos arquivos, tarefas, seleções ordenadas, IDs dos lotes, [histórico e progresso das execuções](observability.pt-BR.md) | Persistente |
 | `<layer>/ingestion_runs.sqlite3` | Histórico de tentativas por camada | Persistente |
+| `logs/aeroflow.jsonl` | Eventos estruturados desta raiz de dados | Rotação em 5 MiB com três cópias anteriores |
 | `bronze/.ingest-stage-*/` | Cópia e metadados em preparação | Temporária |
 | `silver/.silver-stage-*/duplicates.sqlite3` | Índice de duplicatas na própria fonte | Temporária |
 | `gold/.silver-stage-*/seen.sqlite3` | Índice para comparação entre fontes | Temporária |

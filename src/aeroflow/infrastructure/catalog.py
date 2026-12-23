@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 from aeroflow.contract_versions import CURRENT_GOLD_VERSION
+from aeroflow.infrastructure.diagnostics import SUMMARY_SQL, Summary, summary
 from aeroflow.infrastructure.observability import now
 from aeroflow.infrastructure.operations import (
     PROGRESS_SQL,
@@ -47,6 +48,7 @@ class Job:
     error: str | None = None
     execution_id: str | None = None
     progress: Progress | None = None
+    summary: Summary | None = None
 
 
 class Catalog:
@@ -189,7 +191,7 @@ class Catalog:
             condition = "WHERE jobs.job_id=?" if job_id is not None else ""
             rows = db.execute(
                 f"""
-                SELECT jobs.*, e.execution_id, CASE WHEN e.execution_id IS NOT NULL
+                SELECT jobs.*, e.execution_id, {SUMMARY_SQL} AS summary, CASE WHEN e.execution_id IS NOT NULL
                   THEN ({PROGRESS_SQL}) END AS progress, (
                     SELECT json_group_array(file_id) FROM (
                         SELECT file_id FROM job_files WHERE job_id=jobs.job_id ORDER BY position
@@ -207,6 +209,7 @@ class Catalog:
                     **{
                         **row,
                         "file_ids": json.loads(row["file_ids"]),
+                        "summary": summary(row["summary"], row["status"]),
                         "progress": Progress(**json.loads(row["progress"]))
                         if row["progress"]
                         else None,

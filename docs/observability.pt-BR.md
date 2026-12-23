@@ -2,14 +2,17 @@
 
 # Logs, progresso e métricas operacionais
 
-Defina `AEROFLOW_LOG_LEVEL=INFO` para acompanhar uma execução. O AeroFlow
-escreve um objeto JSON por evento em **stderr**. Os resultados da CLI continuam
-em **stdout**. Cada evento inclui data e hora em UTC, nível, nome e `execution_id`.
+Execute o pipeline como de costume. O AeroFlow salva o histórico e os eventos
+estruturados automaticamente. A CLI interativa mostra o progresso e o resumo
+final em **stderr**. Os resultados continuam em **stdout**. A API inclui o mesmo
+resumo na resposta da tarefa. Cada evento inclui data e hora em UTC, nível,
+nome e `execution_id`.
 
 ## Acompanhar um pipeline local
 
-Use o PowerShell 7 na raiz do projeto. Substitua o caminho pelo de um CSV local.
-O redirecionamento substitui `pipeline.log` no diretório atual.
+Para depurar, defina `AEROFLOW_LOG_LEVEL=INFO` para receber eventos JSON em
+stderr. Use o PowerShell 7 na raiz do projeto e substitua o caminho pelo de
+um CSV local. O redirecionamento substitui `pipeline.log` no diretório atual.
 
 ```powershell
 $env:AEROFLOW_LOG_LEVEL = "INFO"
@@ -85,6 +88,30 @@ imediatamente. Por exemplo, selecionar duas vezes o mesmo arquivo novo de 100
 linhas conclui duas fontes. Silver processa 100 linhas e reutiliza 100. Gold lê
 as 100 linhas da fonte uma única vez. Aguarde `status=completed` para consultar o lote.
 
+## Interpretar o resumo
+
+Nas tarefas acompanhadas, `summary` fica nulo até o fim do processamento.
+As contagens vêm de Gold e incluem resultados verificados e reutilizados.
+`accepted_rows` exclui a quarentena. `retained_rows` também exclui duplicatas
+exatas. `reused_stages` conta as tentativas de etapa que reutilizaram dados.
+Falhas e interrupções podem deixar os totais nulos. Consulte `progress` para
+ver o último avanço registrado e `error` para saber como proceder.
+
+| Código em `summary.alerts` | Significado |
+| --- | --- |
+| `quarantine` | Pelo menos uma linha foi para a quarentena. Confira a qualidade por fonte. |
+| `high_quarantine` | Uma nova etapa teve taxa de quarentena acima do padrão histórico. |
+| `slow_processing` | Uma nova etapa levou mais tempo por linha que o padrão histórico. |
+| `failed`, `interrupted` | Verifique a última etapa e o ID da execução antes de tentar novamente. |
+
+Os dois alertas históricos comparam cada novo processamento de Silver ou Gold
+com até 20 processamentos anteriores bem-sucedidos da mesma camada. A comparação
+exclui reutilizações e a execução atual. O volume de entrada deve ficar entre
+metade e o dobro do atual. Com pelo menos cinco amostras, valores acima do
+terceiro quartil mais três intervalos interquartis geram um aviso. A comparação
+de tempo exige alguma variação nas durações anteriores. Esses avisos ficam em
+`execution_alerts` e não provocam descarte de linhas.
+
 ## Consultar o histórico local
 
 Ao abrir o catálogo, o AeroFlow cria as tabelas `executions` e `execution_stages`
@@ -97,8 +124,10 @@ o worker identifica tarefas interrompidas. Uma nova execução ou a inicializaç
 do worker verifica os bloqueios locais antes de marcar outras execuções como
 interrompidas.
 
-Use a mesma raiz de dados da CLI ou da API. Execute este exemplo em Python
-no ambiente do projeto.
+Consulte o histórico, os detalhes das etapas e as métricas pelos
+[comandos de diagnóstico](cli.pt-BR.md#acompanhamento-automático) ou pelos
+[endpoints da API](api.pt-BR.md#endpoints-de-leitura). O exemplo em Python
+abaixo usa a mesma raiz de dados.
 
 ```python
 from pathlib import Path
@@ -135,10 +164,13 @@ individuais de status de tarefas. Restaure o padrão com `$env:AEROFLOW_LOG_LEVE
 Os eventos do AeroFlow omitem linhas brutas, nomes de arquivo, caminhos locais,
 parâmetros de URL e mensagens de exceção. O interpretador de argumentos, o uv e
 o Uvicorn têm diagnósticos próprios. Mantenha as saídas capturadas em local
-privado. A gravação em arquivo é opcional. Defina
-`$env:AEROFLOW_LOG_DIR = "data/logs"` antes de iniciar para gravar em
-`data/logs/aeroflow.jsonl`. O nível padrão do arquivo é INFO e pode ser
-alterado com `AEROFLOW_LOG_LEVEL`. O AeroFlow faz a rotação ao atingir 5 MiB
-e mantém três cópias anteriores. Se o diretório de logs estiver indisponível,
-o processamento continua. Desative com `$env:AEROFLOW_LOG_DIR = $null`.
-A rotação preserva o histórico do catálogo.
+privado. Com uma raiz de dados gravável, os eventos vão por padrão para
+`<data-root>/logs/aeroflow.jsonl`. O modo somente leitura não cria um arquivo
+padrão. O nível padrão do arquivo é INFO e pode ser alterado com
+`AEROFLOW_LOG_LEVEL`. O AeroFlow faz a rotação ao atingir 5 MiB e mantém três
+cópias anteriores. Se o arquivo estiver indisponível, o AeroFlow emite
+`log.unavailable` em stderr e continua processando.
+Defina `$env:AEROFLOW_LOG_DIR = "outros/logs"` para alterar o destino,
+`$env:AEROFLOW_LOG_DIR = "off"` para desativar a gravação em arquivo ou
+`$env:AEROFLOW_LOG_DIR = $null` para restaurar o padrão. Essas configurações
+e a rotação preservam o histórico do catálogo.

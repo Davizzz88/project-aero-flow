@@ -12,7 +12,7 @@ import pyarrow as pa
 from aeroflow.contract_versions import CURRENT_GOLD_VERSION
 from aeroflow.gold.prepare import verify_gold
 from aeroflow.infrastructure.catalog import DIGEST, Catalog, Job
-from aeroflow.infrastructure.observability import bind, event, operation
+from aeroflow.infrastructure.observability import bind, event, log_root, operation
 from aeroflow.infrastructure.runs import exclusive_lock
 from aeroflow.ingestion.bronze import verify_bronze
 from aeroflow.pipeline import process_bronze
@@ -72,7 +72,10 @@ def _failure_message(exc: Exception) -> str:
 
 def _execute(catalog: Catalog, job: Job) -> None:
     try:
-        with operation("job", root=True, job_id=job.job_id, sources=len(job.file_ids)):
+        with (
+            log_root(catalog.root),
+            operation("job", root=True, job_id=job.job_id, sources=len(job.file_ids)),
+        ):
             with catalog.operations.track(
                 "job", len(job.file_ids), job.job_id
             ) as recording:
@@ -95,7 +98,8 @@ def _run(catalog: Catalog, stop: Event) -> None:
                 _execute(catalog, job)
                 continue
         except sqlite3.Error as exc:
-            event("queue.failed", logging.ERROR, error_type=type(exc).__name__)
+            with log_root(catalog.root):
+                event("queue.failed", logging.ERROR, error_type=type(exc).__name__)
         stop.wait(0.25)
 
 
@@ -103,7 +107,7 @@ def _run(catalog: Catalog, stop: Event) -> None:
 def worker(catalog: Catalog) -> Iterator[None]:
     """Hold the OS lock through shutdown. Finish active work and leave queued jobs pending."""
     with exclusive_lock(catalog.root):
-        with operation("worker.recovery", root=True):
+        with log_root(catalog.root), operation("worker.recovery", root=True):
             for job_id in catalog.recover():
                 event("job.interrupted", logging.WARNING, job_id=job_id)
             index_existing(catalog)

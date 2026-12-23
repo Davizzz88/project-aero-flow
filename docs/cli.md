@@ -83,6 +83,26 @@ uv run aeroflow audit --batch $quarter --month 2026-07 --month 2026-08 --month 2
   session. Times are in seconds. The median covers only query timings.
   Ingestion, Silver and Gold preparation are outside this measurement.
 
+## Automatic monitoring
+
+On an interactive terminal, `pipeline`, `ingest`, `silver` and `gold` print
+progress and a final summary to stderr. Redirecting stderr suppresses this
+display. The original JSON result stays on stdout. Explicit log levels switch
+stderr to structured events. The default log file is
+`<data-root>/logs/aeroflow.jsonl`.
+
+These optional commands inspect the existing catalog without processing files
+or starting the API. History is newest first, with a default limit of 50 and
+a maximum of 1,000. The offset starts at zero.
+
+```powershell
+uv run --locked --quiet aeroflow metrics --data-root data
+$runs = uv run --locked --quiet aeroflow history --data-root data --limit 10 --offset 0 | ConvertFrom-Json
+if ($runs) { uv run --locked --quiet aeroflow execution $runs[0].execution_id --data-root data }
+```
+
+See [observability](observability.md) for alerts, retention and HTTP metrics.
+
 ## Scripting
 
 Set `AEROFLOW_LOG_LEVEL=INFO` for [structured events on stderr](observability.md).

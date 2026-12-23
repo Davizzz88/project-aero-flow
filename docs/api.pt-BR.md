@@ -121,13 +121,24 @@ nenhuma delas, o servidor inicia em modo somente leitura com a seleção vazia.
 
 ## Endpoints de leitura
 
-Os dois modos oferecem as requisições GET abaixo em `/api/v1`. As oito
-operações de arquivos, tarefas e detalhes de lotes do passo a passo de envio
-exigem o modo com escrita.
+No modo com escrita, o dashboard pode consultar `GET /api/v1/jobs/{job_id}`
+a cada dois segundos enquanto a tarefa estiver pendente ou em execução.
+Pare ao atingir um estado final. A mesma resposta inclui `summary` com
+totais, reutilização e códigos de alerta ao concluir o acompanhamento.
+Em caso de sucesso, use `batch_id` nas análises. As consultas opcionais
+abaixo usam o mesmo prefixo e exigem o modo com escrita.
+
+| Caminho | Resultado | Opções |
+| --- | --- | --- |
+| `/executions` | Execuções mais recentes primeiro, incluindo as da CLI | `limit` de 1 a 1.000 (padrão 50), `offset` a partir de 0 |
+| `/executions/{execution_id}` | Uma execução e suas tentativas por camada em ordem | 32 dígitos hexadecimais minúsculos |
+
+Os dois modos oferecem as requisições GET abaixo em `/api/v1`.
 
 | Caminho | Resultado | Opções |
 | --- | --- | --- |
 | `/health` | Indica se o processo está ativo, mesmo sem dados | Nenhuma |
+| `/metrics` | Contadores HTTP e latência em `http`, agregados persistidos em `catalog` (nulo no modo somente leitura) | Nenhuma |
 | `/batches` | IDs verificados, versões dos contratos, número de fontes e de linhas | Nenhuma |
 | `/quality` | Totais do lote e qualidade por hash da fonte | Apenas `batch_id` |
 | `/airports` | Indicadores por ID de aeroporto | Exige `airport_role=origin` ou `destination` |
@@ -182,7 +193,7 @@ todos os lotes configurados e falha se qualquer um estiver indisponível.
 | Código HTTP | Significado |
 | --- | --- |
 | 403 | O navegador identificou uma escrita vinda de outro site ou origem. |
-| 404 | ID de arquivo, tarefa ou lote desconhecido. |
+| 404 | ID de arquivo, tarefa, execução ou lote desconhecido. |
 | 409 | A consulta exige o ID explícito do lote ou outra ingestão mantém o bloqueio de Bronze. |
 | 413 | O arquivo ou a requisição excede o limite configurado. |
 | 422 | Parâmetros de consulta, datas, papéis dos aeroportos ou paginação inválidos. |

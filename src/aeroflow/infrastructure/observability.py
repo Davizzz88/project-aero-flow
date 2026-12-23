@@ -5,8 +5,8 @@ import logging
 import os
 import sys
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
@@ -16,7 +16,17 @@ from time import perf_counter
 
 from aeroflow.infrastructure.locking import file_lock
 
-type Field = str | int | float | None
+type Field = str | int | float | list[str] | None
+type Listener = Callable[[str, dict[str, Field]], None]
+_listener: ContextVar[Listener | None] = ContextVar("event_listener", default=None)
+
+
+@contextmanager
+def listen(listener: Listener | None) -> Iterator[None]:
+    with _listener.set(listener):
+        yield
+
+
 _context: ContextVar[dict[str, Field] | None] = ContextVar(
     "aeroflow_context", default=None
 )
@@ -35,35 +45,62 @@ class _Stderr(logging.Handler):
 
 _LOG_BYTES = 5 * 1024 * 1024
 _file_writer = Lock()
+_directory: ContextVar[Path | None] = ContextVar("log_directory", default=None)
+_failed: ContextVar[bool] = ContextVar("log_failed", default=False)
+
+
+@contextmanager
+def log_root(root: Path | None) -> Iterator[None]:
+    """Scope defaults to this CLI run, request or worker without changing the environment."""
+    directory = root / "logs" if root is not None else None
+    if directory == _directory.get():
+        yield
+        return
+    with _directory.set(directory), _failed.set(False):
+        yield
 
 
 class _JsonFile(RotatingFileHandler):
     def handleError(self, record: logging.LogRecord) -> None:
-        """Keep file diagnostics best-effort even when logging.raiseExceptions is set."""
+        raise OSError("Log write failed")
 
 
-def _write_log(directory: str, line: str) -> None:
-    root = Path(directory)
+def _write_log(root: Path, line: str, execution_id: Field) -> None:
+    if _failed.get():
+        return
     try:
         root.mkdir(parents=True, exist_ok=True)
         # Close the handle before releasing the lock so Windows can rotate the file.
-        with _file_writer, file_lock(root / ".aeroflow-log.lock", wait=True):
-            handler = _JsonFile(
-                root / "aeroflow.jsonl",
-                maxBytes=_LOG_BYTES,
-                backupCount=3,
-                encoding="utf-8",
-            )
-            try:
-                handler.emit(
-                    logging.LogRecord(
-                        "aeroflow.events", logging.INFO, "", 0, line, (), None
-                    )
+        with (
+            _file_writer,
+            file_lock(root / ".aeroflow-log.lock", wait=True),
+            closing(
+                _JsonFile(
+                    root / "aeroflow.jsonl",
+                    maxBytes=_LOG_BYTES,
+                    backupCount=3,
+                    encoding="utf-8",
                 )
-            finally:
-                handler.close()
+            ) as handler,
+        ):
+            handler.emit(
+                logging.LogRecord(
+                    "aeroflow.events", logging.INFO, "", 0, line, (), None
+                )
+            )
     except OSError, ValueError, RuntimeError:
-        pass
+        if _directory.get() is not None:
+            _failed.set(True)
+            _logger.warning(
+                json.dumps(
+                    {
+                        "timestamp": now(),
+                        "level": "WARNING",
+                        "event": "log.unavailable",
+                        "execution_id": execution_id,
+                    }
+                )
+            )
 
 
 _logger = logging.getLogger("aeroflow.events")
@@ -99,8 +136,18 @@ def current_fields() -> dict[str, Field]:
 def event(name: str, level: int = logging.INFO, **fields: Field) -> None:
     """Only pass controlled metadata. Never serialize inputs or exception text."""
     current = _context.get() or {"execution_id": uuid.uuid4().hex}
+    if listener := _listener.get():
+        try:
+            listener(name, {**current, **fields})
+        except OSError, ValueError:
+            pass
     threshold = log_level()
-    directory = os.getenv("AEROFLOW_LOG_DIR")
+    configured = os.getenv("AEROFLOW_LOG_DIR")
+    directory = (
+        _directory.get()
+        if configured is None
+        else (Path(configured) if configured and configured.lower() != "off" else None)
+    )
     stderr = (threshold is not None or "command" not in current) and level >= (
         threshold or logging.WARNING
     )
@@ -119,7 +166,7 @@ def event(name: str, level: int = logging.INFO, **fields: Field) -> None:
     if stderr:
         _logger.log(level, line)
     if directory and persist:
-        _write_log(directory, line)
+        _write_log(directory, line, current["execution_id"])
 
 
 @contextmanager

@@ -112,12 +112,23 @@ the server starts in read-only mode with an empty selection.
 
 ## Read endpoints
 
-Both modes expose these GET requests under `/api/v1`. The eight file, job and
-batch-detail operations in the upload walkthrough require writable mode.
+In writable mode, dashboards can poll `GET /api/v1/jobs/{job_id}` every two
+seconds while the job is pending or running. Stop at a terminal status.
+The same response includes `summary` with totals, reuse and alert codes
+when tracking finishes. Use `batch_id` for analytics on success.
+These optional diagnostics share the same prefix and require writable mode.
+
+| Path | Result | Options |
+| --- | --- | --- |
+| `/executions` | Most recent executions first, including CLI runs | `limit` 1–1,000 (default 50), `offset` from 0 |
+| `/executions/{execution_id}` | One execution and ordered stage attempts | 32 lowercase hexadecimal digits |
+
+Both modes expose these GET requests under `/api/v1`.
 
 | Path | Result | Options |
 | --- | --- | --- |
 | `/health` | Process liveness, even without data | None |
+| `/metrics` | HTTP counters and latency in `http`, persistent aggregates in `catalog` (null in read-only mode) | None |
 | `/batches` | Verified IDs, contract versions, source and row counts | None |
 | `/quality` | Whole-batch totals and quality by source digest | `batch_id` only |
 | `/airports` | Metrics by airport ID | Require `airport_role=origin` or `destination` |
@@ -171,7 +182,7 @@ if any of them is unavailable.
 | HTTP status | Meaning |
 | --- | --- |
 | 403 | The browser marked the write as originating from another site or origin. |
-| 404 | Unknown file, job or batch ID. |
+| 404 | Unknown file, job, execution or batch ID. |
 | 409 | A query needs an explicit batch ID or another ingestion holds the Bronze lock. |
 | 413 | The file or request exceeds its configured limit. |
 | 422 | Invalid query parameters, dates, roles or pagination. |

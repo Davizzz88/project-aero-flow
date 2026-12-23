@@ -70,6 +70,13 @@ Todos os caminhos abaixo têm o prefixo `/api/v1`.
   `current_stage` indica `silver` ou `gold`. O envio já publicou Bronze.
   Ao concluir a tarefa com sucesso, a API grava o ID do lote e a entrada no
   catálogo na mesma operação atômica.
+- As duas consultas de tarefas retornam o `execution_id` do worker e o objeto
+  `progress` assim que o acompanhamento começa. Ambos são nulos em tarefas
+  pendentes ou anteriores à atualização. Em Silver, `progress.current_source`
+  indica a posição em `file_ids`, contando a partir de 1. Todas as fontes podem
+  estar concluídas enquanto Gold ainda processa o lote. Consulte
+  [progresso e reutilização](observability.pt-BR.md#acompanhar-o-progresso-da-tarefa)
+  para interpretar as contagens.
 - O encerramento normal aguarda o processamento ativo. Após uma saída abrupta,
   na próxima inicialização o servidor marca as tarefas que estavam em execução
   como `interrupted` e retoma as pendentes. Verifique `current_stage` e `error`

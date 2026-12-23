@@ -18,7 +18,7 @@ for a writable API. Python callers pass `data_root` explicitly.
 | `bronze/<sha256>.raw` and `<sha256>.json` | Original bytes and provenance | Persistent |
 | `silver/<sha256>-v7/` | Accepted and quarantined Parquets, manifest | Persistent |
 | `gold/<batch_id>-v2/` | Facts, lineage, quarantine and manifest | Persistent |
-| `catalog.sqlite3` | File metadata, jobs, ordered selections and batch IDs | Persistent |
+| `catalog.sqlite3` | File metadata, jobs, ordered selections, batch IDs, [execution history and progress](observability.md) | Persistent |
 | `<layer>/ingestion_runs.sqlite3` | Per-layer attempt journal | Persistent |
 | `bronze/.ingest-stage-*/` | Copy and staged metadata | Temporary |
 | `silver/.silver-stage-*/duplicates.sqlite3` | Within-source duplicate index | Temporary |

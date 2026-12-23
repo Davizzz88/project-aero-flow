@@ -1,6 +1,6 @@
 <p align="center"><a href="../README.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <strong>English</strong> &nbsp;·&nbsp; <a href="observability.pt-BR.md">Português (Brasil)</a></p>
 
-# Structured logs and execution IDs
+# Logs, progress and operational metrics
 
 Set `AEROFLOW_LOG_LEVEL=INFO` to follow a run. AeroFlow writes one JSON
 object per event to **stderr**. CLI results stay on **stdout**. Each event
@@ -61,6 +61,63 @@ uv run --locked --quiet uvicorn aeroflow.api:create_app --factory --host 127.0.0
 4. Look for that batch ID in `batch.selected` when investigating a later
    analytical query. Each request, including polling, has its own execution ID.
 
+## Read job progress
+
+Poll `GET /api/v1/jobs/{job_id}`. The body contains the worker's
+`execution_id`. The response header identifies the poll itself. Before the
+worker starts tracking and for historical jobs, `execution_id` and `progress`
+are null. During processing, read these fields in `progress`.
+
+| Field | Meaning |
+| --- | --- |
+| `current_source` | One-based position in the selection while Silver runs, otherwise null |
+| `completed_sources`, `total_sources` | Completed Silver selections, including reuse, and number submitted |
+| `processed_rows`, `quarantine_rows` | Rows newly processed by Silver and the quarantined subset |
+| `reused_rows` | Rows in verified Silver results reused for this selection |
+| `gold_processed_rows` | Rows read during a new Gold build, counted separately |
+| `elapsed_seconds` | Time since processing started, excluding queue wait. An abrupt exit can leave the duration unknown |
+
+Intermediate counts update at buffer or source boundaries, at most once a
+second per stage. Stage completion saves the final counts immediately.
+For example, selecting the same new 100-row file twice completes two sources.
+Silver processes 100 rows and reuses 100. Gold reads 100 unique source rows.
+Wait for `status=completed` before querying the batch.
+
+## Inspect local history
+
+Opening a catalog adds `executions` and `execution_stages` to
+`<data-root>/catalog.sqlite3`. Existing files, batches, jobs and
+[layer journals](pipeline.md#storage-and-identifiers) remain intact.
+The catalog retains summaries for new CLI stage and pipeline runs,
+Python pipeline runs, uploads that reach Bronze and worker jobs, even with
+logging disabled. The worker recovers interrupted jobs at startup. A new
+run or worker startup checks local locks before marking other runs interrupted.
+
+Use the same data root as the CLI or API. Run this Python example from the
+project environment.
+
+```python
+from pathlib import Path
+from aeroflow.infrastructure.catalog import Catalog
+
+store = Catalog(Path("data")).operations
+print(store.metrics())
+for run in store.history(limit=5):
+    print(run, store.stages(run["execution_id"]))
+```
+
+The execution summary groups counts and mean durations by kind and status.
+Queue metrics include job counts, mean wait until start and mean duration.
+Stage metrics separate fresh and reused artifacts. Bronze reports bytes.
+For fresh successful builds, throughput divides total input rows by total
+stage seconds. Quarantine rate divides quarantined rows by input rows.
+An unavailable rate is null. Interrupted or failed stages may have partial counts.
+
+Within the running API, `app.state.http_metrics.snapshot()` returns counts,
+4xx and 5xx responses, mean latency and p95 in seconds by method and route
+template. The p95 uses up to the latest 1,024 durations per group. These
+statistics reset when the application restarts. Polling adds no catalog rows.
+
 ## Control verbosity and retention
 
 The default CLI keeps its usual text diagnostics. The API and Python library
@@ -70,6 +127,9 @@ Reset with `$env:AEROFLOW_LOG_LEVEL = $null`.
 
 AeroFlow events omit raw rows, filenames, local paths, query strings and
 exception messages. Argument parsing, uv and Uvicorn have separate diagnostics.
-Keep captured output private. The application does not create log files or
-persist execution IDs in SQLite. To investigate a past execution by ID, keep
-its logs alongside the [existing journals and manifests](pipeline.md#storage-and-identifiers).
+Keep captured output private. File logging is optional. Set
+`$env:AEROFLOW_LOG_DIR = "data/logs"` before launch to write
+`data/logs/aeroflow.jsonl`. The file defaults to INFO and respects
+`AEROFLOW_LOG_LEVEL`. AeroFlow rotates at 5 MiB and keeps three backups.
+An unavailable log directory does not stop processing. Clear the setting
+with `$env:AEROFLOW_LOG_DIR = $null`. Rotation leaves catalog history intact.

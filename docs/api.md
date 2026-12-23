@@ -65,6 +65,11 @@ All paths below are under `/api/v1`.
   pending jobs in order. While a job is `running`, `current_stage` reports
   `silver` or `gold`. Upload has already published Bronze. A successful job
   records its batch ID atomically with the catalog entry.
+- Both job reads include the worker's `execution_id` and `progress` once
+  tracking starts. They are null for pending and pre-upgrade jobs. For a
+  running job, use `progress.current_source` as a one-based position in
+  `file_ids` during Silver. All sources can be complete while Gold still runs.
+  See [progress and reuse](observability.md#read-job-progress) for row counts.
 - Graceful shutdown waits for active processing. After an abrupt exit the
   next startup marks unfinished running jobs `interrupted` and resumes
   pending jobs. Inspect `current_stage` and `error` on an interrupted or

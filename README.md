@@ -89,7 +89,7 @@ src/aeroflow/
 | Upload files, monitor jobs or query batches | [REST API](docs/api.md) |
 | Interpret rates, exclusions, quantiles and rankings | [Gold analytical contract](docs/gold-contract.md) |
 | Reproduce the three-month audit | [Quarterly validation](docs/multi-month-validation.md) |
-| Trace a request or job across processing stages | [Structured logs and execution IDs](docs/observability.md) |
+| Trace a request and monitor a job across stages | [Logs, progress and operational metrics](docs/observability.md) |
 | Reproduce checks and investigate failures | [Continuous integration](docs/ci.md) |
 
 > [!IMPORTANT]

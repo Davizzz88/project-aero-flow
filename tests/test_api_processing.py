@@ -7,14 +7,17 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
 
 from aeroflow.api import create_app
+from aeroflow.api.observability import HttpMetrics
 from aeroflow.cli import main
 from aeroflow.infrastructure.catalog import Catalog
 from aeroflow.jobs import worker
+from aeroflow.validation import silver
 from aeroflow.validation.profile import FLIGHT_COLUMNS
 
 API = "/api/v1"
@@ -85,6 +88,82 @@ def finish(client, job_id, expected="completed"):
         time.sleep(0.04)
 
     pytest.fail("Worker did not finish")
+
+
+def test_progress_while_writing_and_after_reuse(tmp_path, monkeypatch):
+    entered, resume = Event(), Event()
+    save = silver.checkpoint
+
+    def pause(rows, quarantined):
+        save(rows, quarantined)
+        entered.set()
+        assert resume.wait(10)
+
+    monkeypatch.setattr(silver, "checkpoint", pause)
+    with TestClient(create_app(data_root=tmp_path)) as client:
+        key = upload(client)
+        job_id = submit(client, [key, key])
+        try:
+            assert entered.wait(10)
+            response = client.get(f"{API}/jobs/{job_id}")
+            job = response.json()
+            assert job["status"] == "running" and job["current_stage"] == "silver"
+            assert (
+                job["execution_id"]
+                and job["execution_id"] != response.headers["X-Execution-ID"]
+            )
+            progress = job["progress"]
+            assert progress["total_sources"] == 2
+            assert progress["completed_sources"] == 0
+            assert progress["current_source"] == progress["processed_rows"] == 1
+            assert progress["gold_processed_rows"] == progress["quarantine_rows"] == 0
+            assert progress["elapsed_seconds"] >= 0
+        finally:
+            resume.set()
+        result = finish(client, job_id)
+        assert job["execution_id"] == result["execution_id"]
+        done = result["progress"]
+        assert done["completed_sources"] == 2 and done["current_source"] is None
+        assert (
+            done["processed_rows"]
+            == done["reused_rows"]
+            == done["gold_processed_rows"]
+            == 1
+        )
+        second = finish(client, submit(client, [key, key]))["progress"]
+        assert second["processed_rows"] == second["gold_processed_rows"] == 0
+        assert second["reused_rows"] == 2
+    catalog = Catalog(tmp_path)
+    assert catalog.jobs(job_id)[0].progress.elapsed_seconds == done["elapsed_seconds"]
+    (queue,) = catalog.operations.metrics()["queue"]
+    assert queue["jobs"] == 2 and queue["status"] == "completed"
+    assert queue["avg_wait_seconds"] >= 0 and queue["avg_duration_seconds"] > 0
+
+
+def test_http_metrics_are_per_app_and_use_route_templates(tmp_path):
+    app = create_app(data_root=tmp_path)
+    with TestClient(app) as client:
+        for key in ["a" * 32, "b" * 32]:
+            assert client.get(f"{API}/jobs/{key}?secret=1").status_code == 404
+        assert client.get("/private-c").status_code == 404
+    rows = app.state.http_metrics.snapshot()
+    assert {row["route"] for row in rows} == {None, f"{API}/jobs/{{job_id}}"}
+    assert sum(row["requests"] for row in rows) == sum(row["4xx"] for row in rows) == 3
+    assert "private" not in str(rows) and "secret" not in str(rows)
+    fresh = create_app(batches=[])
+    assert fresh.state.http_metrics.snapshot() == []
+    with TestClient(fresh) as client:
+        assert client.get(f"{API}/delays").status_code == 503
+    assert fresh.state.http_metrics.snapshot()[0]["5xx"] == 1
+
+
+def test_http_p95_window_keeps_lifetime_counts():
+    metrics = HttpMetrics()
+    for seconds in [100] * 100 + [1] * 1024:
+        metrics.record("GET", None, 200, seconds)
+    (row,) = metrics.snapshot()
+    assert row["requests"] == 1124 and row["p95_seconds"] == 1
+    assert row["avg_seconds"] == pytest.approx(11024 / 1124)
 
 
 def test_upload_job_query_and_restart(tmp_path, monkeypatch):
@@ -304,6 +383,10 @@ def test_trace_upload_queue_worker_and_query(tmp_path, monkeypatch, capsys):
     assert one("batch.selected")["execution_id"] == queried
     assert one("batch.selected")["batch_id"] == batch_id
     worker_id = one("job.started")["execution_id"]
+    assert (
+        Catalog(tmp_path).jobs(one("job.started")["job_id"])[0].execution_id
+        == worker_id
+    )
     assert len({uploaded, submitted, worker_id, queried}) == 4
     assert one("job.queued")["job_id"] == job_id
     for name in ("silver.completed", "gold.completed", "job.completed"):
@@ -360,7 +443,11 @@ def test_failed_job_does_not_leak_into_next_execution(tmp_path, monkeypatch, cap
         (tmp_path / "bronze" / f"{bad}.raw").write_bytes(b"private-corruption")
         first = submit(client, [bad])
         second = submit(client, [good])
-        finish(client, first, "failed")
+        failed_job = finish(client, first, "failed")
+        store = Catalog(tmp_path).operations
+        (attempt,) = store.stages(failed_job["execution_id"])
+        assert attempt["error_type"] == "ValueError" and attempt["run_id"] is None
+        assert attempt["status"] == "failed" and "private" not in str(attempt)
         finish(client, second)
     raw = capsys.readouterr().err
     assert (

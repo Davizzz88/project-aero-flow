@@ -24,7 +24,7 @@ from aeroflow.api.models import (
     RankingQuery,
     SummaryQuery,
 )
-from aeroflow.api.observability import RequestLog
+from aeroflow.api.observability import HttpMetrics, RequestLog
 from aeroflow.api.processing import WriteLimits, processing_router
 from aeroflow.contract_versions import CURRENT_GOLD_VERSION
 from aeroflow.gold.prepare import verify_gold
@@ -121,7 +121,8 @@ def create_app(
         app.add_middleware(WriteLimits, max_upload_bytes=max_upload_bytes)
         app.include_router(processing_router(store, max_upload_bytes, prefix=prefix))
 
-    app.add_middleware(RequestLog)
+    app.state.http_metrics = HttpMetrics()
+    app.add_middleware(RequestLog, metrics=app.state.http_metrics)
 
     @app.exception_handler(sqlite3.Error)
     async def unavailable(request: Request, exc: sqlite3.Error) -> JSONResponse:

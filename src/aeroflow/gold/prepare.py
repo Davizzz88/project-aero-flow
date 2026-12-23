@@ -16,7 +16,8 @@ from aeroflow.contract_versions import CURRENT_GOLD_VERSION as GOLD_VERSION
 from aeroflow.contract_versions import CURRENT_SILVER_VERSION as CONTRACT_VERSION
 from aeroflow.contract_versions import GoldContract, gold_contract
 from aeroflow.infrastructure.checksum import calculate_sha256
-from aeroflow.infrastructure.observability import bind, operation
+from aeroflow.infrastructure.observability import bind
+from aeroflow.infrastructure.operations import checkpoint, stage
 from aeroflow.infrastructure.runs import (
     BATCH_STAGE,
     publish_directory,
@@ -159,7 +160,7 @@ def verify_gold(destination: Path, batch_id: str | None = None) -> dict[str, Any
     return manifest
 
 
-@operation("gold", stage="gold")
+@stage("gold")
 def prepare_gold(sources: Sequence[Source], gold_root: Path) -> Path:
     """Publish one verified, exactly deduplicated fact set and its lineage.
 
@@ -387,6 +388,10 @@ def _prepare(
 
                         if sum(map(len, buffers.values())) >= 10_000:
                             flush()
+                            checkpoint(
+                                counts["input"] + per_source["input"],
+                                counts["quarantine"] + per_source["quarantine"],
+                            )
 
                 if next_good is not None or next_bad is not None:
                     raise ValueError("Silver contains records outside Bronze")
@@ -405,6 +410,7 @@ def _prepare(
 
                 for name, value in per_source.items():
                     counts[name] += value
+                checkpoint(counts["input"], counts["quarantine"])
             flush()
 
         (stage / "seen.sqlite3").unlink()

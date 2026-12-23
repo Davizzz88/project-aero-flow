@@ -11,7 +11,15 @@ from pathlib import Path
 from typing import Literal
 
 from aeroflow.contract_versions import CURRENT_GOLD_VERSION
-from aeroflow.infrastructure.runs import now
+from aeroflow.infrastructure.observability import now
+from aeroflow.infrastructure.operations import (
+    PROGRESS_SQL,
+    SCHEMA,
+    Operations,
+    Progress,
+    Recording,
+    interrupt,
+)
 
 DIGEST = re.compile("[0-9a-f]{64}")
 
@@ -37,6 +45,8 @@ class Job:
     finished_at: str | None = None
     batch_id: str | None = None
     error: str | None = None
+    execution_id: str | None = None
+    progress: Progress | None = None
 
 
 class Catalog:
@@ -64,6 +74,8 @@ class Catalog:
                 );
                 CREATE INDEX IF NOT EXISTS queue ON jobs(status, created_at);
             """)
+            db.executescript(SCHEMA)
+        self.operations = Operations(self.root, self._connect)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -121,7 +133,13 @@ class Catalog:
                 if DIGEST.fullmatch(key)
             }
 
-    def register_batch(self, gold: Path, job_id: str | None = None) -> None:
+    def register_batch(
+        self,
+        gold: Path,
+        job_id: str | None = None,
+        *,
+        recording: Recording | None = None,
+    ) -> None:
         """Commit publication and optional job completion in a single transaction."""
         key = gold.name.removesuffix(f"-v{CURRENT_GOLD_VERSION}")
         expected = self.root / "gold" / f"{key}-v{CURRENT_GOLD_VERSION}"
@@ -140,6 +158,10 @@ class Catalog:
                               current_stage=NULL WHERE job_id=? AND status='running'""",
                     (key, now(), job_id),
                 )
+            if recording:
+                recording.finish(db, batch_id=key)
+        if recording:
+            recording.published = True
 
     def enqueue(self, file_ids: Sequence[str]) -> Job:
         if not file_ids:
@@ -164,26 +186,44 @@ class Catalog:
 
     def jobs(self, job_id: str | None = None) -> list[Job]:
         with self._connect() as db:
+            condition = "WHERE jobs.job_id=?" if job_id is not None else ""
             rows = db.execute(
-                """
-                SELECT jobs.*, (
+                f"""
+                SELECT jobs.*, e.execution_id, CASE WHEN e.execution_id IS NOT NULL
+                  THEN ({PROGRESS_SQL}) END AS progress, (
                     SELECT json_group_array(file_id) FROM (
                         SELECT file_id FROM job_files WHERE job_id=jobs.job_id ORDER BY position
                     )
                 ) AS file_ids
-                FROM jobs WHERE ? IS NULL OR jobs.job_id=?
+                FROM jobs LEFT JOIN executions e ON e.job_id=jobs.job_id
+                {condition}
                 ORDER BY created_at DESC, jobs.rowid DESC
             """,
-                (job_id, job_id),
+                (job_id,) if job_id is not None else (),
             )
 
             return [
-                Job(**{**row, "file_ids": json.loads(row["file_ids"])}) for row in rows
+                Job(
+                    **{
+                        **row,
+                        "file_ids": json.loads(row["file_ids"]),
+                        "progress": Progress(**json.loads(row["progress"]))
+                        if row["progress"]
+                        else None,
+                    }
+                )
+                for row in rows
             ]
 
     def recover(self) -> list[str]:
         """Only the owner of the worker lock can declare running jobs interrupted."""
+        self.operations.recover()
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            active = db.execute("""SELECT execution_id FROM executions
+                                   WHERE job_id IS NOT NULL AND status='running'""").fetchall()
+            for (key,) in active:
+                interrupt(db, key)
             rows = db.execute(
                 """UPDATE jobs SET status='interrupted', finished_at=?,
                        error='Worker stopped before completion' WHERE status='running'

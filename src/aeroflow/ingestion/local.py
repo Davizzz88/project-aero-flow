@@ -4,12 +4,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from aeroflow.infrastructure.checksum import calculate_sha256
-from aeroflow.infrastructure.observability import bind, operation
+from aeroflow.infrastructure.observability import bind
+from aeroflow.infrastructure.operations import stage
 from aeroflow.infrastructure.runs import BRONZE_STAGE, run_recorded, staging_directory
 from aeroflow.ingestion.bronze import copy_to_bronze, verify_metadata
 
 
-@operation("bronze", stage="bronze")
+@stage("bronze")
 def ingest_local(source: Path, bronze_dir: Path, source_description: str) -> Path:
     """Record each run, recover interrupted stages and ingest a local file.
 
@@ -49,7 +50,7 @@ def _ingest_local(
             )
         destination = bronze_dir / f"{digest}.raw"
         metadata_path = bronze_dir / f"{digest}.json"
-        bind(file_id=digest)
+        bind(file_id=digest, input_bytes=before.st_size)
 
         reused = False
         try:

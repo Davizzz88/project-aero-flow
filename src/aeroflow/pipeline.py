@@ -50,9 +50,10 @@ def run_pipeline_many(sources: Sequence[PipelineInput], data_root: Path) -> Batc
             catalog.register_file(bronze)
             yield bronze
 
-    result = process_bronze(ingest(), data_root)
-    catalog.register_batch(result.gold)
-    return result
+    with catalog.operations.track("pipeline", len(inputs)) as recording:
+        result = process_bronze(ingest(), data_root)
+        catalog.register_batch(result.gold, recording=recording)
+        return result
 
 
 @operation("pipeline")

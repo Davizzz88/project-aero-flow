@@ -97,10 +97,11 @@ def _ingest(file: UploadFile, catalog: Catalog, limit: int) -> FileInfo:
             ) from exc
 
         try:
-            bronze = ingest_local(
-                source, catalog.root / "bronze", f"HTTP upload: {name}"
-            )
-            return catalog.register_file(bronze)
+            with catalog.operations.track("upload", 1):
+                bronze = ingest_local(
+                    source, catalog.root / "bronze", f"HTTP upload: {name}"
+                )
+                return catalog.register_file(bronze)
 
         except RuntimeError as exc:
             raise HTTPException(

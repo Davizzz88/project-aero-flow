@@ -3,7 +3,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aeroflow.gold.prepare import Source, prepare_gold
-from aeroflow.infrastructure.catalog import Catalog
+from aeroflow.infrastructure.catalog import DIGEST, Catalog
+from aeroflow.infrastructure.observability import bind, event, operation
 from aeroflow.ingestion.local import ingest_local
 from aeroflow.validation.silver import build_silver
 
@@ -25,6 +26,10 @@ class PipelineResult:
 class BatchResult:
     sources: tuple[Source, ...]
     gold: Path
+
+    @property
+    def batch_id(self) -> str:
+        return self.gold.name.partition("-")[0]
 
 
 def run_pipeline_many(sources: Sequence[PipelineInput], data_root: Path) -> BatchResult:
@@ -50,6 +55,7 @@ def run_pipeline_many(sources: Sequence[PipelineInput], data_root: Path) -> Batc
     return result
 
 
+@operation("pipeline")
 def process_bronze(
     files: Iterable[Path],
     data_root: Path,
@@ -58,15 +64,18 @@ def process_bronze(
 ) -> BatchResult:
     """Continue from published Bronze objects, preserving order and repeated selections."""
     pairs = []
-    for bronze in files:
+    for position, bronze in enumerate(files, 1):
+        if DIGEST.fullmatch(bronze.stem):
+            event("source.selected", file_id=bronze.stem, position=position)
         silver = build_silver(bronze, data_root / "silver")
         pairs.append(Source(bronze, silver))
 
     if starting_gold:
         starting_gold()
     gold = prepare_gold(pairs, data_root / "gold")
-
-    return BatchResult(tuple(pairs), gold)
+    result = BatchResult(tuple(pairs), gold)
+    bind(batch_id=result.batch_id, sources=len(pairs))
+    return result
 
 
 def run_pipeline(source: Path, data_root: Path, description: str) -> PipelineResult:

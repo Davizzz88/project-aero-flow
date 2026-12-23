@@ -1,3 +1,4 @@
+import logging
 import os
 import shutil
 import sqlite3
@@ -8,6 +9,8 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+
+from aeroflow.infrastructure.observability import bind, event
 
 
 def now() -> str:
@@ -133,6 +136,7 @@ def recover_interrupted(
                 (now(), run_id),
             )
             database.commit()
+            event("run.interrupted", logging.WARNING, run_id=run_id)
 
 
 def run_recorded(
@@ -155,6 +159,8 @@ def run_recorded(
             (run_id, now(), source_name, description),
         )
         journal.commit()
+        bind(run_id=run_id)
+        event("run.started")
 
         try:
             result, checksum = operation(root / f"{stage_prefix}{run_id}")

@@ -4,10 +4,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from aeroflow.infrastructure.checksum import calculate_sha256
+from aeroflow.infrastructure.observability import bind, operation
 from aeroflow.infrastructure.runs import BRONZE_STAGE, run_recorded, staging_directory
 from aeroflow.ingestion.bronze import copy_to_bronze, verify_metadata
 
 
+@operation("bronze", stage="bronze")
 def ingest_local(source: Path, bronze_dir: Path, source_description: str) -> Path:
     """Record each run, recover interrupted stages and ingest a local file.
 
@@ -47,7 +49,9 @@ def _ingest_local(
             )
         destination = bronze_dir / f"{digest}.raw"
         metadata_path = bronze_dir / f"{digest}.json"
+        bind(file_id=digest)
 
+        reused = False
         try:
             os.link(staged, destination)
         except FileExistsError:
@@ -57,6 +61,7 @@ def _ingest_local(
                 or calculate_sha256(destination) != digest
             ):
                 raise ValueError("Existing Bronze object does not match its checksum")
+            reused = True
 
         metadata = {
             "sha256": digest,
@@ -73,7 +78,10 @@ def _ingest_local(
 
         try:
             os.link(staged_metadata, metadata_path)
+            if reused:
+                bind(metadata_recovered=True)
         except FileExistsError:
             verify_metadata(destination, digest)
 
+        bind(reused=reused)
         return destination

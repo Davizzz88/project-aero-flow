@@ -1,4 +1,5 @@
 import csv
+import logging
 import ntpath
 import shutil
 import tempfile
@@ -12,6 +13,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from aeroflow.infrastructure.catalog import Catalog, FileInfo, Job
+from aeroflow.infrastructure.observability import event
 from aeroflow.ingestion.local import ingest_local
 from aeroflow.validation.silver import read_flight_header
 
@@ -109,13 +111,15 @@ def _ingest(file: UploadFile, catalog: Catalog, limit: int) -> FileInfo:
             raise HTTPException(503, "Could not publish the Bronze object") from exc
 
 
-def processing_router(catalog: Catalog, limit: int) -> APIRouter:
-    router = APIRouter(tags=["Processing"])
+def processing_router(catalog: Catalog, limit: int, *, prefix: str) -> APIRouter:
+    router = APIRouter(prefix=prefix, tags=["Processing"])
 
     @router.post("/files", responses={413: {"description": "Upload too large"}})
     def upload(file: UploadFile) -> FileInfo:
         """Receive one CSV. Identical content reuses the original file ID and metadata."""
-        return _ingest(file, catalog, limit)
+        info = _ingest(file, catalog, limit)
+        event("file.uploaded", file_id=info.file_id, size_bytes=info.size_bytes)
+        return info
 
     @router.get("/files")
     def files() -> list[FileInfo]:
@@ -134,9 +138,11 @@ def processing_router(catalog: Catalog, limit: int) -> APIRouter:
     def submit(request: JobRequest) -> Job:
         """Queue a selection of Bronze files in the supplied order."""
         try:
-            return catalog.enqueue(request.file_ids)
+            job = catalog.enqueue(request.file_ids)
         except KeyError as exc:
             raise HTTPException(404, "Unknown file ID") from exc
+        event("job.queued", job_id=job.job_id, sources=len(job.file_ids))
+        return job
 
     @router.get("/jobs")
     def jobs() -> list[Job]:
@@ -149,6 +155,13 @@ def processing_router(catalog: Catalog, limit: int) -> APIRouter:
         if not matches:
             raise HTTPException(404, "Unknown job ID")
 
+        event(
+            "job.status",
+            logging.DEBUG,
+            job_id=job_id,
+            status=matches[0].status,
+            batch_id=matches[0].batch_id,
+        )
         return matches[0]
 
     return router

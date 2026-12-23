@@ -4,6 +4,7 @@ import json
 import shutil
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -242,7 +243,8 @@ def test_failure_does_not_block_next_job(tmp_path):
         assert client.get(f"{API}/routes").status_code == 503
 
 
-def test_pending_recovery_and_single_worker(tmp_path):
+def test_pending_recovery_and_single_worker(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("AEROFLOW_LOG_LEVEL", "WARNING")
     with TestClient(create_app(data_root=tmp_path)) as client:
         key = upload(client)
 
@@ -260,3 +262,120 @@ def test_pending_recovery_and_single_worker(tmp_path):
         finish(client, pending.job_id)
 
         assert client.get(f"{API}/quality").json()["total"]["retained"] == 1
+
+    (warning,) = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert warning["event"] == "job.interrupted"
+    assert warning["job_id"] == old.job_id
+
+
+def test_trace_upload_queue_worker_and_query(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("AEROFLOW_LOG_LEVEL", "INFO")
+    with TestClient(create_app(data_root=tmp_path)) as client:
+        response = client.post(
+            f"{API}/files", files={"file": ("private.csv", flights())}
+        )
+        file_id = response.json()["file_id"]
+        uploaded = response.headers["X-Execution-ID"]
+        response = client.post(f"{API}/jobs", json={"file_ids": [file_id]})
+        submitted = response.headers["X-Execution-ID"]
+        job_id = response.json()["job_id"]
+        batch_id = finish(client, job_id)["batch_id"]
+        response = client.get(f"{API}/quality")
+        queried = response.headers["X-Execution-ID"]
+        assert response.json()["batch_id"] == batch_id
+
+    raw = capsys.readouterr().err
+    assert "private.csv" not in raw
+    events = [json.loads(line) for line in raw.splitlines()]
+
+    def one(name):
+        (row,) = [e for e in events if e["event"] == name]
+        return row
+
+    assert (
+        one("file.uploaded")["execution_id"]
+        == one("bronze.completed")["execution_id"]
+        == uploaded
+    )
+    assert (
+        one("file.uploaded")["file_id"] == one("silver.completed")["file_id"] == file_id
+    )
+    assert one("job.queued")["execution_id"] == submitted
+    assert one("batch.selected")["execution_id"] == queried
+    assert one("batch.selected")["batch_id"] == batch_id
+    worker_id = one("job.started")["execution_id"]
+    assert len({uploaded, submitted, worker_id, queried}) == 4
+    assert one("job.queued")["job_id"] == job_id
+    for name in ("silver.completed", "gold.completed", "job.completed"):
+        assert one(name)["job_id"] == job_id
+        assert one(name)["execution_id"] == worker_id
+    assert one("job.completed")["batch_id"] == batch_id
+    assert any(e.get("route") == "/api/v1/jobs/{job_id}" for e in events)
+
+
+def test_http_context_isolated_and_redacted_even_before_routing(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("AEROFLOW_LOG_LEVEL", "INFO")
+    with TestClient(create_app(data_root=tmp_path)) as client:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            responses = list(pool.map(client.get, [f"{API}/health?token=private"] * 8))
+        responses.append(client.get("/private-not-found"))
+        responses.append(
+            client.post(
+                f"{API}/files",
+                headers={"sec-fetch-site": "cross-site", "X-Execution-ID": "private"},
+            )
+        )
+    ids = {r.headers["X-Execution-ID"]: r.status_code for r in responses}
+    assert len(ids) == 10
+    assert [r.status_code for r in responses[-2:]] == [404, 403]
+    raw = capsys.readouterr().err
+    assert "private" not in raw
+    events = [json.loads(line) for line in raw.splitlines()]
+    assert {
+        e["execution_id"]: e["status_code"]
+        for e in events
+        if e["event"] == "http.completed"
+    } == ids
+
+
+def test_read_only_failure_logs_status_without_raw_input(monkeypatch, capsys):
+    monkeypatch.setenv("AEROFLOW_LOG_LEVEL", "ERROR")
+    with TestClient(create_app(batches=[])) as client:
+        response = client.get(f"{API}/delays?airline=AA")
+        assert response.status_code == 503
+    error = json.loads(capsys.readouterr().err)
+    assert error["event"] == "http.failed"
+    assert error["execution_id"] == response.headers["X-Execution-ID"]
+    assert error["route"] == "/api/v1/delays"
+    assert error["status_code"] == 503
+    assert error["duration_seconds"] >= 0
+
+
+def test_failed_job_does_not_leak_into_next_execution(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("AEROFLOW_LOG_LEVEL", "INFO")
+    with TestClient(create_app(data_root=tmp_path)) as client:
+        bad, good = upload(client), upload(client, 8)
+        (tmp_path / "bronze" / f"{bad}.raw").write_bytes(b"private-corruption")
+        first = submit(client, [bad])
+        second = submit(client, [good])
+        finish(client, first, "failed")
+        finish(client, second)
+    raw = capsys.readouterr().err
+    assert (
+        "Traceback" not in raw
+        and "private" not in raw
+        and "checksum mismatch" not in raw
+    )
+    events = [json.loads(line) for line in raw.splitlines()]
+    failed = next(e for e in events if e["event"] == "job.failed")
+    assert failed["job_id"] == first
+    assert failed["error_type"] == "ValueError"
+    completed = next(e for e in events if e["event"] == "job.completed")
+    assert completed["job_id"] == second
+    assert completed["execution_id"] != failed["execution_id"]
+    assert any(
+        e["event"] == "silver.failed" and e["job_id"] == first and "run_id" not in e
+        for e in events
+    )

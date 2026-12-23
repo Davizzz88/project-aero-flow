@@ -24,6 +24,7 @@ from aeroflow.api.models import (
     RankingQuery,
     SummaryQuery,
 )
+from aeroflow.api.observability import RequestLog
 from aeroflow.api.processing import WriteLimits, processing_router
 from aeroflow.contract_versions import CURRENT_GOLD_VERSION
 from aeroflow.gold.prepare import verify_gold
@@ -31,6 +32,7 @@ from aeroflow.gold.query import rank_metrics
 from aeroflow.gold.results import AirportRole, RankedRow, SummaryRow
 from aeroflow.gold.session import GoldSession
 from aeroflow.infrastructure.catalog import Catalog
+from aeroflow.infrastructure.observability import event
 from aeroflow.jobs import worker
 
 GROUPS = {
@@ -117,7 +119,9 @@ def create_app(
             raise ValueError("Upload limit must be positive")
 
         app.add_middleware(WriteLimits, max_upload_bytes=max_upload_bytes)
-        app.include_router(processing_router(store, max_upload_bytes), prefix=prefix)
+        app.include_router(processing_router(store, max_upload_bytes, prefix=prefix))
+
+    app.add_middleware(RequestLog)
 
     @app.exception_handler(sqlite3.Error)
     async def unavailable(request: Request, exc: sqlite3.Error) -> JSONResponse:
@@ -145,11 +149,12 @@ def create_app(
             if len(catalog) != 1:
                 raise HTTPException(409, "Specify batch_id to select a Gold batch")
 
-            return next(iter(catalog.items()))
+            batch_id = next(iter(catalog))
 
         if batch_id not in catalog:
             raise HTTPException(404, "Unknown Gold batch")
 
+        event("batch.selected", batch_id=batch_id)
         return batch_id, catalog[batch_id]
 
     def summary(

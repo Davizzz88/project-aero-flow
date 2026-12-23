@@ -181,14 +181,16 @@ class Catalog:
                 Job(**{**row, "file_ids": json.loads(row["file_ids"])}) for row in rows
             ]
 
-    def recover(self) -> None:
+    def recover(self) -> list[str]:
         """Only the owner of the worker lock can declare running jobs interrupted."""
         with self._connect() as db:
-            db.execute(
+            rows = db.execute(
                 """UPDATE jobs SET status='interrupted', finished_at=?,
-                       error='Worker stopped before completion' WHERE status='running'""",
+                       error='Worker stopped before completion' WHERE status='running'
+                       RETURNING job_id""",
                 (now(),),
             )
+            return [row[0] for row in rows]
 
     def claim(self) -> Job | None:
         with self._connect() as db:

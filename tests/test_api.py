@@ -66,7 +66,11 @@ def test_liveness_docs_and_read_only_without_data(monkeypatch):
 
         paths = http.get("/openapi.json").json()["paths"]
 
-        assert len(paths) == 8
+        assert len(paths) == 9
+        assert f"{API}/executions" not in paths
+        metrics = http.get(f"{API}/metrics").json()
+        assert metrics["catalog"] is None
+        assert any(row["5xx"] == 1 for row in metrics["http"])
         assert all(set(methods) == {"get"} for methods in paths.values())
 
 

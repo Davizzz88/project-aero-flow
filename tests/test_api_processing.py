@@ -108,6 +108,11 @@ def test_progress_while_writing_and_after_reuse(tmp_path, monkeypatch):
             response = client.get(f"{API}/jobs/{job_id}")
             job = response.json()
             assert job["status"] == "running" and job["current_stage"] == "silver"
+            assert job["summary"] is None
+            running = client.get(f"{API}/executions/{job['execution_id']}").json()
+            assert (
+                running["summary"] is None and running["stages"][0]["input_rows"] == 1
+            )
             assert (
                 job["execution_id"]
                 and job["execution_id"] != response.headers["X-Execution-ID"]
@@ -164,6 +169,75 @@ def test_http_p95_window_keeps_lifetime_counts():
     (row,) = metrics.snapshot()
     assert row["requests"] == 1124 and row["p95_seconds"] == 1
     assert row["avg_seconds"] == pytest.approx(11024 / 1124)
+
+
+def test_log_directories_are_isolated_by_app_and_request(tmp_path, monkeypatch):
+    monkeypatch.delenv("AEROFLOW_LOG_DIR", raising=False)
+    monkeypatch.delenv("AEROFLOW_LOG_LEVEL", raising=False)
+    first, second = tmp_path / "one", tmp_path / "two"
+    with (
+        TestClient(create_app(data_root=first)) as a,
+        TestClient(create_app(data_root=second)) as b,
+    ):
+        requests = [
+            (client.get(f"{API}/health").headers["X-Execution-ID"], root)
+            for client, root in [(a, first), (b, second), (a, first)]
+        ]
+    for key, root in requests:
+        assert key in (root / "logs" / "aeroflow.jsonl").read_text()
+        other = second if root == first else first
+        assert key not in (other / "logs" / "aeroflow.jsonl").read_text()
+
+
+def test_diagnostics_and_job_summary_share_one_execution(tmp_path, monkeypatch):
+    monkeypatch.delenv("AEROFLOW_LOG_DIR", raising=False)
+    monkeypatch.delenv("AEROFLOW_LOG_LEVEL", raising=False)
+    with TestClient(create_app(data_root=tmp_path)) as client:
+        assert client.get(f"{API}/executions").json() == []
+        file_id = upload(client)
+        job = finish(client, submit(client, [file_id, file_id]))
+        key = job["execution_id"]
+        (item,) = client.get(f"{API}/executions?limit=1").json()
+        assert item["execution_id"] == key and item["job_id"] == job["job_id"]
+        totals = job["summary"]
+        assert item["summary"] == totals
+        assert (
+            totals["input_rows"]
+            == totals["accepted_rows"]
+            == totals["retained_rows"]
+            == 1
+        )
+        assert totals["reused_stages"] == 1 and totals["alerts"] == []
+        detail = client.get(f"{API}/executions/{key}").json()
+        assert [s["stage"] for s in detail.pop("stages")] == [
+            "silver",
+            "silver",
+            "gold",
+        ]
+        assert detail == item
+        (upload_item,) = client.get(f"{API}/executions?offset=1").json()
+        assert upload_item["kind"] == "upload" and upload_item["summary"][
+            "input_bytes"
+        ] == len(flights())
+        metrics = client.get(f"{API}/metrics").json()
+        assert metrics["catalog"]["queue"][0]["jobs"] == 1
+        assert any(
+            r["route"] == f"{API}/executions/{{execution_id}}" for r in metrics["http"]
+        )
+        assert str(tmp_path) not in str(metrics) and "7.csv" not in str(item)
+        for query in ["limit=0", "limit=1001", "offset=-1", f"offset={2**63}"]:
+            assert client.get(f"{API}/executions?{query}").status_code == 422
+        assert client.get(f"{API}/executions/bad").status_code == 422
+        assert client.get(f"{API}/executions/{'f' * 32}").status_code == 404
+    entries = [
+        json.loads(line)
+        for line in (tmp_path / "logs" / "aeroflow.jsonl").read_text().splitlines()
+    ]
+    assert any(e["event"] == "http.completed" for e in entries)
+    assert any(
+        e["event"] == "execution.summary" and e["execution_id"] == key for e in entries
+    )
+    assert "7.csv" not in str(entries)
 
 
 def test_upload_job_query_and_restart(tmp_path, monkeypatch):
@@ -444,6 +518,8 @@ def test_failed_job_does_not_leak_into_next_execution(tmp_path, monkeypatch, cap
         first = submit(client, [bad])
         second = submit(client, [good])
         failed_job = finish(client, first, "failed")
+        assert failed_job["summary"]["alerts"] == ["failed"]
+        assert failed_job["summary"]["input_rows"] is None
         store = Catalog(tmp_path).operations
         (attempt,) = store.stages(failed_job["execution_id"])
         assert attempt["error_type"] == "ValueError" and attempt["run_id"] is None

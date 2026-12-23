@@ -11,6 +11,7 @@ import pyarrow as pa
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
+from aeroflow.api.diagnostics import diagnostics_router
 from aeroflow.api.models import (
     AirportQuery,
     BatchId,
@@ -108,7 +109,7 @@ def create_app(
             with worker(store):
                 yield
 
-    app = FastAPI(title="AeroFlow Intelligence", version="1.1.0", lifespan=lifespan)
+    app = FastAPI(title="AeroFlow Intelligence", version="1.2.0", lifespan=lifespan)
     prefix = "/api/v1"
 
     if store is not None:
@@ -122,7 +123,10 @@ def create_app(
         app.include_router(processing_router(store, max_upload_bytes, prefix=prefix))
 
     app.state.http_metrics = HttpMetrics()
-    app.add_middleware(RequestLog, metrics=app.state.http_metrics)
+    app.include_router(diagnostics_router(store, app.state.http_metrics, prefix=prefix))
+    app.add_middleware(
+        RequestLog, metrics=app.state.http_metrics, root=store.root if store else None
+    )
 
     @app.exception_handler(sqlite3.Error)
     async def unavailable(request: Request, exc: sqlite3.Error) -> JSONResponse:

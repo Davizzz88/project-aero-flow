@@ -144,6 +144,49 @@ def test_cross_source_dedup_compares_all_original_fields_by_name(tmp_path):
     assert prepare_gold([a, b], tmp_path / "gold") == result
 
 
+def test_disjoint_dates_do_not_rule_out_duplicates_inside_a_source(tmp_path):
+    header = (*FLIGHT_COLUMNS, "extra")
+    july = sample(FlightDate="2026-07-31")
+    early = make_source(tmp_path / "early", [july, july], header)
+    late = make_source(tmp_path / "late", [sample(FlightDate="2026-08-01")], header)
+
+    batch = prepare_gold([early, late], tmp_path / "gold")
+    lineage = pq.read_table(batch / "lineage.parquet").to_pylist()
+    july_rows = [r for r in lineage if r["source_sha256"] == early.bronze.stem]
+    assert sorted(
+        (r["source_row"], r["retained"], r["retained_source_row"]) for r in july_rows
+    ) == [(1, True, 1), (2, False, 1)]
+    assert all(r["retained_source_sha256"] == early.bronze.stem for r in july_rows)
+    assert pq.read_table(batch / "facts.parquet").num_rows == 2
+
+
+def test_late_source_changes_retained_copy_only_in_new_batch(tmp_path):
+    header = (*FLIGHT_COLUMNS, "extra")
+    a = make_source(tmp_path / "a", [sample()], header)
+    b = make_source(tmp_path / "b", [sample()], tuple(reversed(header)))
+    later, initial = sorted((a, b), key=lambda source: source.bronze.stem)
+
+    original = prepare_gold([initial], tmp_path / "gold")
+    expanded = prepare_gold([initial, later], tmp_path / "gold")
+    reversed_batch = prepare_gold([later, initial], tmp_path / "independent")
+
+    assert original != expanded
+    assert expanded.name == reversed_batch.name
+    original_rows = pq.read_table(original / "lineage.parquet").to_pylist()
+    assert len(original_rows) == 1
+    assert original_rows[0]["retained_source_sha256"] == initial.bronze.stem
+    for batch in (expanded, reversed_batch):
+        rows = pq.read_table(batch / "lineage.parquet").to_pylist()
+        assert len(rows) == 2
+        assert {r["source_sha256"]: r["retained"] for r in rows} == {
+            initial.bronze.stem: False,
+            later.bronze.stem: True,
+        }
+        assert all(r["retained_source_sha256"] == later.bronze.stem for r in rows)
+        facts = pq.read_table(batch / "facts.parquet", columns=["source_sha256"])
+        assert facts["source_sha256"].to_pylist() == [later.bronze.stem]
+
+
 def test_different_source_columns_abort_without_publishing(tmp_path):
     header = (*FLIGHT_COLUMNS, "extra")
     a = make_source(tmp_path / "a", [sample()], header)

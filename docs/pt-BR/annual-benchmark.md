@@ -11,7 +11,9 @@ A [Gold](../../src/aeroflow/gold/prepare.py) concentrou **91,69%** do tempo
 inicial. Das 35.573 amostras do pipeline, 32.125 apontaram para a chamada
 `seen.execute` em `_lineage_record` (**90,31% das amostras**). O banco temporário
 atingiu **11,45 GB** antes de ser removido. A [investigação da Gold](#investigação-da-gold)
-detalha o custo observado e as três alternativas a avaliar.
+detalha o custo observado e as três alternativas a avaliar. O
+[benchmark isolado](#benchmark-isolado-da-deduplicação) mede o custo adicional
+da deduplicação. O comando `aeroflow benchmark` mede consultas em um lote pronto.
 
 ## O que a medição abrange
 
@@ -80,8 +82,86 @@ Usamos `dbstat` via APSW 3.55.0.0 para somar `pgsize` por estrutura na cópia
 serializada do banco em memória. O índice ocupou metade dessa amostra.
 A distribuição interna do banco anual já removido é desconhecida. A amostragem
 da pilha de chamadas também não separa tempo de CPU, cache e espera por E/S
-dentro de `seen.execute`. O próximo controle é medir a leitura e a serialização
-das mesmas linhas, na mesma ordem, com e sem a inserção.
+dentro de `seen.execute`. O teste abaixo estima o custo adicional de usar o índice.
+
+#### Benchmark isolado da deduplicação
+
+O [benchmark isolado](../../scripts/benchmark_gold_dedup.py) chama a função
+`_lineage_record` usada na Gold. Cada par lê os mesmos dois CSVs derivados,
+ordena os campos pelo cabeçalho, serializa os valores, calcula o SHA-256 e
+verifica a linhagem linha a linha. O registro Silver é representado apenas
+pelo hash da fonte e pela posição da linha.
+
+- **Controle.** A chamada de inserção sempre sinaliza uma linha nova, sem
+  acessar o SQLite. Isso mede o trabalho comum e mantém todas as linhas.
+- **SQLite.** Cada repetição cria um banco vazio em disco com a mesma chave
+  `(hash, raw)` da Gold. Para cada cópia, o teste confere o hash e a posição
+  da ocorrência mantida com base nas posições conhecidas dos dois CSVs.
+
+O cronômetro exclui a verificação do lote, a geração das entradas, a criação e
+o fechamento do banco e a conferência final da contagem SQL. O teste não lê
+Parquet durante a medição nem publica uma nova Gold. A ordem entre controle
+e SQLite alterna a cada par. O cache do sistema permanece ativo.
+
+**Sobreposição** é a fração de cada arquivo compartilhada com o outro. O fim
+do primeiro CSV aparece no início do segundo, com as colunas em ordem inversa.
+Com 100 mil entradas e 10% de sobreposição, cada arquivo tem 50 mil linhas e
+5 mil são comuns. A Gold mantém 95 mil. Com 100% ainda mantém 50 mil.
+
+| Entradas | Sobreposição | Retidas | Controle (s) | SQLite (s) | Adicional (s) | Banco (MB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10.000 | 0% | 10.000 | 0,168 | 0,436 | 0,268 | 16,41 |
+| 10.000 | 1% | 9.950 | 0,164 | 0,423 | 0,260 | 16,29 |
+| 10.000 | 10% | 9.500 | 0,169 | 0,416 | 0,245 | 15,56 |
+| 10.000 | 50% | 7.500 | 0,167 | 0,369 | 0,203 | 12,30 |
+| 10.000 | 100% | 5.000 | 0,165 | 0,328 | 0,160 | 8,18 |
+| 100.000 | 0% | 100.000 | 1,626 | 6,147 | 4,521 | 163,75 |
+| 100.000 | 1% | 99.500 | 1,640 | 6,271 | 4,631 | 162,85 |
+| 100.000 | 10% | 95.000 | 1,643 | 6,054 | 4,411 | 155,43 |
+| 100.000 | 50% | 75.000 | 1,662 | 5,609 | 3,947 | 122,79 |
+| 100.000 | 100% | 50.000 | 1,648 | 4,924 | 3,277 | 81,82 |
+| 500.000 | 0% | 500.000 | 8,221 | 34,764 | 26,546 | 818,36 |
+
+Os tempos são medianas de três pares em segundos. O adicional é a mediana das
+diferenças em cada par (SQLite menos controle), que pode diferir da subtração
+das duas medianas. Inclui as consultas para recuperar a origem das cópias.
+O tamanho lógico do SQLite em MB decimais usa `page_count × page_size` antes
+de fechar o banco. Os tempos não representam a duração do pipeline completo.
+
+Sem sobreposição, o custo adicional por linha passou de 26,8 µs com 10 mil
+entradas para 53,1 µs com 500 mil. O controle ficou entre 16,3 e 16,8 µs por
+linha nos três volumes. Essa diferença indica que a maior parte do aumento
+por linha vem da etapa de indexação. A medição não isola o efeito do cache
+do sistema nem permite projetar um ganho para o ano completo.
+
+Como verificação independente, executamos o pipeline completo em três
+amostras de 1.000 linhas com 0%, 10% e 100% de sobreposição. A Gold manteve
+1.000, 950 e 500 registros. O arquivo e a posição da ocorrência mantida
+coincidiram com o resultado esperado para todas as linhas.
+
+**Como repetir.** Execute os comandos na raiz após `uv sync --locked`.
+O primeiro usa três campos sintéticos para testar o funcionamento. Os outros
+dois usam as 110 colunas das fontes Bronze do lote anual local. O script
+verifica o lote e os arquivos Bronze, exige pelo menos duas fontes distintas
+e recusa lotes com quarentena ou cópias excluídas para que a sobreposição
+seja conhecida. Divide as fontes por ordem alternada de hash e intercala as
+linhas de cada grupo. São amostras determinísticas, sem sorteio.
+
+```powershell
+uv run --locked python scripts/benchmark_gold_dedup.py --synthetic --output data/gold-dedup/demo
+
+$id = "aa59b240dd85dd87f5e4fa33be742d5d8279f1a76195de083c48beff53364f0d"
+$batch = "data/bts-2025/annual-01/gold/$id-v2"
+uv run --locked python scripts/benchmark_gold_dedup.py --batch $batch --rows 10000 100000 --overlap 0 1 10 50 100 --repeat 3 --output data/gold-dedup/bts-2025-01
+uv run --locked python scripts/benchmark_gold_dedup.py --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/bts-2025-500k
+```
+
+Escolha uma pasta de saída nova por comando. `--rows` soma os dois arquivos e
+deve ser par. A porcentagem precisa resultar em um número inteiro de cópias.
+O script remove os CSVs e bancos temporários. Preserva `environment.json` e um
+`rows-<linhas>-overlap-<percentual>.json` por cenário concluído, com hashes,
+medianas e medições individuais de tempo, CPU, linhas/s, E/S, tamanho lógico
+e linhas retidas. Os contadores de E/S são do processo.
 
 #### Alternativas a avaliar
 

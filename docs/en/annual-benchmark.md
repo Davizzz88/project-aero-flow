@@ -10,7 +10,9 @@ reused all 25 stages in **19.21 s**. Both runs produced the same Gold batch ID.
 initial wall time. Of the 35,573 pipeline samples, 32,125 pointed to
 `seen.execute` in `_lineage_record` (**90.31% of samples**). The temporary database
 reached **11.45 GB** before cleanup. The [Gold investigation](#gold-investigation)
-details the observed cost and the three alternatives to evaluate.
+details the observed cost and the three alternatives to evaluate. The
+[isolated benchmark](#isolated-deduplication-benchmark) measures the additional
+cost of deduplication. The `aeroflow benchmark` command times queries on an existing batch.
 
 ## What the measurements cover
 
@@ -79,8 +81,85 @@ We used `dbstat` through APSW 3.55.0.0 to sum `pgsize` by structure in a
 serialized copy of the in-memory database. The index occupied half of that
 sample. The internal breakdown of the deleted annual database is unknown.
 Stack sampling also cannot separate CPU time, cache activity and I/O waits
-inside `seen.execute`. The next control is to measure reading and serializing
-the same rows in the same order with and without the insert.
+inside `seen.execute`. The test below estimates the added cost of using the index.
+
+#### Isolated deduplication benchmark
+
+The [isolated benchmark](../../scripts/benchmark_gold_dedup.py) calls Gold's
+`_lineage_record`. Each pair reads the same two derived CSV files, aligns
+fields by header, serializes values, computes SHA-256 and checks lineage
+row by row. The source hash and row position stand in for the Silver record.
+
+- **Control.** The insert call always reports a new row without accessing
+  SQLite. This measures the shared work and retains every row.
+- **SQLite.** Each repetition creates an empty on-disk database with Gold's
+  `(hash, raw)` key. For every copy, the test checks the retained source hash
+  and row against the known positions in the two CSV files.
+
+Timing excludes batch verification, input generation, database setup and
+close, and the final SQL count check. The timed loop reads no Parquet files
+and publishes no Gold batch. The order of the two runs alternates between
+pairs. The OS file cache stays enabled.
+
+**Overlap** means the fraction of each file shared with the other. The end
+of the first CSV appears at the start of the second, with columns in reverse
+order. With 100,000 inputs and 10% overlap, each file has 50,000 rows and
+5,000 are shared. Gold retains 95,000. At 100% it still retains 50,000.
+
+| Inputs | Overlap | Retained | Control (s) | SQLite (s) | Added (s) | Database (MB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 0% | 10,000 | 0.168 | 0.436 | 0.268 | 16.41 |
+| 10,000 | 1% | 9,950 | 0.164 | 0.423 | 0.260 | 16.29 |
+| 10,000 | 10% | 9,500 | 0.169 | 0.416 | 0.245 | 15.56 |
+| 10,000 | 50% | 7,500 | 0.167 | 0.369 | 0.203 | 12.30 |
+| 10,000 | 100% | 5,000 | 0.165 | 0.328 | 0.160 | 8.18 |
+| 100,000 | 0% | 100,000 | 1.626 | 6.147 | 4.521 | 163.75 |
+| 100,000 | 1% | 99,500 | 1.640 | 6.271 | 4.631 | 162.85 |
+| 100,000 | 10% | 95,000 | 1.643 | 6.054 | 4.411 | 155.43 |
+| 100,000 | 50% | 75,000 | 1.662 | 5.609 | 3.947 | 122.79 |
+| 100,000 | 100% | 50,000 | 1.648 | 4.924 | 3.277 | 81.82 |
+| 500,000 | 0% | 500,000 | 8.221 | 34.764 | 26.546 | 818.36 |
+
+Times are medians of three pairs in seconds. Added time is the median of the
+paired differences (SQLite minus control), which can differ from subtracting
+the two medians. It includes lookups for the retained source of each copy.
+Logical database size in decimal MB comes from `page_count × page_size`
+before closing SQLite. These timings cover only the isolated loop.
+
+With no overlap, added time per row rose from 26.8 µs at 10,000 inputs to
+53.1 µs at 500,000. The control stayed between 16.3 and 16.8 µs per row
+across the three sizes. This points to indexing as the main contributor to
+the increase per row. These measurements cannot isolate the effect of the OS
+cache or predict a speedup for the full year.
+
+As an independent check, we ran the complete pipeline on three 1,000-row
+samples with 0%, 10% and 100% overlap. Gold retained 1,000, 950 and 500 rows.
+The source file and position of the retained copy matched the expected
+result for every row.
+
+**Reproduction.** Run the commands from the project root after `uv sync --locked`.
+The first uses three synthetic fields for a smoke test. The other two use
+the 110 Bronze columns of the local annual batch. The script verifies the
+batch and its Bronze inputs, requires at least two distinct sources and
+rejects batches with quarantined rows or excluded copies to keep the overlap
+known. It assigns sources alternately by hash order and interleaves rows
+within each group. Sampling is deterministic.
+
+```powershell
+uv run --locked python scripts/benchmark_gold_dedup.py --synthetic --output data/gold-dedup/demo
+
+$id = "aa59b240dd85dd87f5e4fa33be742d5d8279f1a76195de083c48beff53364f0d"
+$batch = "data/bts-2025/annual-01/gold/$id-v2"
+uv run --locked python scripts/benchmark_gold_dedup.py --batch $batch --rows 10000 100000 --overlap 0 1 10 50 100 --repeat 3 --output data/gold-dedup/bts-2025-01
+uv run --locked python scripts/benchmark_gold_dedup.py --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/bts-2025-500k
+```
+
+Choose a fresh output directory for each command. `--rows` counts both files
+together and must be even. The percentage must yield a whole number of copies.
+The script removes temporary CSV files and databases. It keeps `environment.json`
+and a `rows-<rows>-overlap-<percent>.json` per completed scenario, including
+hashes, medians and individual measurements of wall time, CPU, rows/s,
+process I/O, logical database size and retained rows.
 
 #### Alternatives to evaluate
 

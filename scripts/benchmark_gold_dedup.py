@@ -1,4 +1,4 @@
-"""Compare Gold's SQLite deduplication with the same row preparation without SQL."""
+"""Compare Gold's SQLite deduplication with a no-index control or a compact index."""
 
 import argparse
 import csv
@@ -14,7 +14,7 @@ from itertools import count, zip_longest
 from pathlib import Path
 from statistics import median
 from time import perf_counter, process_time
-from typing import cast
+from typing import BinaryIO, Literal, cast
 
 import psutil
 
@@ -27,6 +27,7 @@ from aeroflow.validation.silver import read_flight_header
 # Mirror _prepare's private, temporary schema. Keep the normal SQLite defaults.
 SCHEMA = "CREATE TABLE seen (hash BLOB, raw TEXT, source TEXT, row INTEGER, PRIMARY KEY(hash, raw))"
 type Rows = Iterator[list[str]]
+type Mode = Literal["control", "sqlite", "compact"]
 
 
 class NoIndex:
@@ -38,6 +39,79 @@ class NoIndex:
         if not sql.startswith("INSERT OR IGNORE INTO seen "):
             raise ValueError("Unexpected SQL in the no-index control")
         return self
+
+
+class CompactIndex:
+    """Adapt Gold's two SQL calls to a non-unique index and an append-only payload."""
+
+    def __init__(self, db: sqlite3.Connection, payload: BinaryIO):
+        self.db = db
+        self.payload = payload
+        self.end = 0
+        self.read_bytes = 0
+        self.comparisons = 0
+        self._winner: tuple[str, int] | None = None
+        self._reading = False
+        db.execute(
+            "CREATE TABLE seen (pos INTEGER PRIMARY KEY, hash BLOB NOT NULL, "
+            "size INTEGER NOT NULL, source TEXT NOT NULL, row INTEGER NOT NULL)"
+        )
+        db.execute("CREATE INDEX by_hash ON seen(hash)")
+
+    def find_or_add(
+        self, digest: bytes, raw: str, source: str, row: int
+    ) -> tuple[str, int] | None:
+        data = raw.encode("utf-8")
+        candidates = self.db.execute(
+            "SELECT pos, size, source, row FROM seen WHERE hash=?", (digest,)
+        )
+        for pos, size, original_source, ordinal in candidates:
+            self._reading = True
+            self.payload.seek(pos)
+            stored = self.payload.read(size)
+            if len(stored) != size:
+                raise ValueError("Truncated compact index payload")
+            self.read_bytes += size
+            self.comparisons += 1
+            if stored == data:
+                return original_source, ordinal
+
+        if self._reading:
+            self.payload.seek(self.end)
+            self._reading = False
+        if self.payload.write(data) != len(data):
+            raise OSError("Incomplete compact index write")
+        self.db.execute(
+            "INSERT INTO seen VALUES (?, ?, ?, ?, ?)",
+            (self.end, digest, len(data), source, row),
+        )
+        self.end += len(data)
+        return None
+
+    # Keep canonicalization, hashing and lineage construction in _lineage_record.
+    def execute(
+        self, sql: str, parameters: tuple[bytes, str, str, int] | tuple[bytes, str]
+    ) -> CompactIndex:
+        if (
+            sql == "INSERT OR IGNORE INTO seen VALUES (?, ?, ?, ?)"
+            and len(parameters) == 4
+        ):
+            self._winner = self.find_or_add(*parameters)
+        elif (
+            sql != "SELECT source, row FROM seen WHERE hash=? AND raw=?"
+            or len(parameters) != 2
+        ):
+            raise ValueError("Unexpected SQL in the compact index experiment")
+        return self
+
+    @property
+    def rowcount(self) -> int:
+        return int(self._winner is None)
+
+    def fetchone(self) -> tuple[str, int]:
+        if self._winner is None:
+            raise ValueError("No exact match for the current row")
+        return self._winner
 
 
 def verified_inputs(batch: Path) -> list[Path]:
@@ -185,34 +259,50 @@ class Measurement:
     write_bytes: int
     sqlite_bytes: int
     retained: int
+    payload_bytes: int
+    payload_read_bytes: int
+    payload_comparisons: int
+    storage_bytes: int
 
 
-def measure(case: Fixture, folder: Path, *, control: bool) -> Measurement:
+def measure(case: Fixture, folder: Path, mode: Mode) -> Measurement:
     process = psutil.Process()
+    compact = None
+    db = None
     with ExitStack() as stack:
-        if control:
+        if mode == "control":
             # Only the insert call is intercepted. The production function stays intact.
             connection = cast(sqlite3.Connection, NoIndex())
         else:
-            connection = stack.enter_context(
-                closing(sqlite3.connect(folder / "seen.sqlite3"))
-            )
-            connection.execute(SCHEMA)
+            db = stack.enter_context(closing(sqlite3.connect(folder / "seen.sqlite3")))
+            if mode == "compact":
+                payload = stack.enter_context((folder / "rows.bin").open("x+b"))
+                compact = CompactIndex(db, payload)
+                connection = cast(sqlite3.Connection, compact)
+            else:
+                db.execute(SCHEMA)
+                connection = db
         before = process.io_counters()
         cpu_start = process_time()
         start = perf_counter()
-        retained = scan(case, connection, control=control)
+        retained = scan(case, connection, control=mode == "control")
+        if compact:
+            compact.payload.flush()
         elapsed = perf_counter() - start
         cpu = process_time() - cpu_start
         after = process.io_counters()
         sqlite_bytes = 0
-        if not control:
-            pages = connection.execute("PRAGMA page_count").fetchone()[0]
-            sqlite_bytes = pages * connection.execute("PRAGMA page_size").fetchone()[0]
+        payload_bytes = 0
+        if compact:
+            payload_bytes = (folder / "rows.bin").stat().st_size
+            if payload_bytes != compact.end or compact.comparisons < case.copies:
+                raise ValueError("Compact index payload does not reconcile")
+        if db is not None:
+            pages = db.execute("PRAGMA page_count").fetchone()[0]
+            sqlite_bytes = pages * db.execute("PRAGMA page_size").fetchone()[0]
             if (
                 retained != 2 * case.size - case.copies
-                or connection.execute("SELECT count(*) FROM seen").fetchone()[0]
-                != retained
+                or db.execute("SELECT count(*) FROM seen").fetchone()[0] != retained
             ):
                 raise ValueError("SQLite row count does not reconcile")
     return Measurement(
@@ -223,18 +313,28 @@ def measure(case: Fixture, folder: Path, *, control: bool) -> Measurement:
         after.write_bytes - before.write_bytes,
         sqlite_bytes,
         retained,
+        payload_bytes,
+        compact.read_bytes if compact else 0,
+        compact.comparisons if compact else 0,
+        sqlite_bytes + payload_bytes,
     )
 
 
-def compare(case: Fixture, folder: Path, repeat: int) -> dict[str, object]:
+def compare(
+    case: Fixture, folder: Path, repeat: int, *, compact: bool = False
+) -> dict[str, object]:
     trials: list[dict[str, Measurement]] = []
+    modes: tuple[Mode, Mode] = (
+        ("sqlite", "compact") if compact else ("control", "sqlite")
+    )
     for i in range(repeat):
         pair: dict[str, Measurement] = {}
-        order = ("control", "sqlite") if i % 2 == 0 else ("sqlite", "control")
+        order = modes if i % 2 == 0 else modes[::-1]
         for mode in order:
             with tempfile.TemporaryDirectory(dir=folder) as work:
-                pair[mode] = measure(case, Path(work), control=mode == "control")
+                pair[mode] = measure(case, Path(work), mode)
         trials.append(pair)
+    other = "compact" if compact else "control"
     return {
         "input_rows": 2 * case.size,
         "source_rows": case.size,
@@ -242,17 +342,23 @@ def compare(case: Fixture, folder: Path, repeat: int) -> dict[str, object]:
         "excluded_fraction": case.copies / (2 * case.size),
         "fixture_bytes": case.left.stat().st_size + case.right.stat().st_size,
         "source_sha256": [case.left_id, case.right_id],
-        "median_control_seconds": median(t["control"].wall_seconds for t in trials),
+        f"median_{other}_seconds": median(t[other].wall_seconds for t in trials),
         "median_sqlite_seconds": median(t["sqlite"].wall_seconds for t in trials),
         "median_paired_delta_seconds": median(
-            t["sqlite"].wall_seconds - t["control"].wall_seconds for t in trials
+            t["sqlite"].wall_seconds - t[other].wall_seconds for t in trials
         ),
         "trials": [{k: asdict(v) for k, v in t.items()} for t in trials],
     }
 
 
 def benchmark(
-    batch: Path | None, output: Path, rows: list[int], overlaps: list[int], repeat: int
+    batch: Path | None,
+    output: Path,
+    rows: list[int],
+    overlaps: list[int],
+    repeat: int,
+    *,
+    compact: bool = False,
 ) -> None:
     if repeat < 1 or not rows or not overlaps:
         raise ValueError("Specify at least one scenario and one repetition")
@@ -266,7 +372,9 @@ def benchmark(
         raise FileExistsError(output)
     paths = verified_inputs(batch) if batch else []
     output.mkdir(parents=True)
+    other = "compact" if compact else "control"
     environment = {
+        "comparison": f"sqlite - {other}",
         "started_at": datetime.now(UTC).isoformat(),
         "batch": batch.name if batch else None,
         "python": platform.python_version(),
@@ -283,14 +391,14 @@ def benchmark(
         for overlap in overlaps:
             with tempfile.TemporaryDirectory(dir=output) as work:
                 case = make_fixture(Path(work), paths, n, overlap)
-                result = compare(case, Path(work), repeat)
+                result = compare(case, Path(work), repeat, compact=compact)
                 save(
                     output / f"rows-{n}-overlap-{overlap}.json",
                     {"overlap_percent": overlap, **result},
                 )
                 print(
                     f"{n:,} rows, {overlap}% overlap, medians (s) "
-                    f"control={result['median_control_seconds']:.4f}, "
+                    f"{other}={result[f'median_{other}_seconds']:.4f}, "
                     f"SQLite={result['median_sqlite_seconds']:.4f}, "
                     f"paired delta={result['median_paired_delta_seconds']:.4f}",
                     flush=True,
@@ -332,9 +440,21 @@ if __name__ == "__main__":
         help="Percent of each file shared with the other",
     )
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="Pair current SQLite with a compact index and exact byte comparison",
+    )
     args = parser.parse_args()
     try:
-        benchmark(args.batch, args.output, args.rows, args.overlap, args.repeat)
+        benchmark(
+            args.batch,
+            args.output,
+            args.rows,
+            args.overlap,
+            args.repeat,
+            compact=args.compact,
+        )
     except FileExistsError as exc:
         parser.error(f"Output already exists: {exc}")
     except (ValueError, FileNotFoundError) as exc:

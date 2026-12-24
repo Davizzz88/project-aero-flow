@@ -163,6 +163,58 @@ O script remove os CSVs e bancos temporários. Preserva `environment.json` e um
 medianas e medições individuais de tempo, CPU, linhas/s, E/S, tamanho lógico
 e linhas retidas. Os contadores de E/S são do processo.
 
+#### Alternativa 3 · Índice compacto com confirmação exata
+
+O modo `--compact` mantém no SQLite um índice não exclusivo por hash.
+A tabela guarda a origem da primeira ocorrência, a posição e o tamanho de
+cada linha num arquivo temporário (`rows.bin`). O script grava uma única vez
+o JSON canônico em UTF-8 de cada linha distinta. Para cada candidato com o
+mesmo hash, lê os bytes correspondentes e só descarta a cópia se todos
+coincidirem. Linhas distintas podem compartilhar a chave.
+
+Repetimos os 11 cenários com os mesmos hashes de entrada. Cada cenário
+alterna a ordem dos métodos em três pares. A economia é a mediana de
+SQLite atual menos compacto em cada par. O tempo inclui a descarga do buffer
+do arquivo auxiliar. O espaço lógico do compacto soma o banco e esse arquivo,
+sem os diários do SQLite. A última coluna mede os bytes lidos para confirmar
+candidatos, inclusive em cache. Todos os tamanhos estão em MB decimais.
+
+| Entradas | Sobreposição | Atual (s) | Compacto (s) | Economia (s) | Atual (MB) | Compacto (MB) | Releitura (MB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10.000 | 0% | 0,441 | 0,252 | 0,196 | 16,41 | 7,51 | 0,00 |
+| 10.000 | 1% | 0,441 | 0,232 | 0,207 | 16,29 | 7,49 | 0,03 |
+| 10.000 | 10% | 0,421 | 0,235 | 0,187 | 15,56 | 7,14 | 0,29 |
+| 10.000 | 50% | 0,373 | 0,225 | 0,147 | 12,30 | 5,63 | 1,47 |
+| 10.000 | 100% | 0,329 | 0,233 | 0,094 | 8,18 | 3,75 | 2,94 |
+| 100.000 | 0% | 6,383 | 2,840 | 3,543 | 163,75 | 75,18 | 0,00 |
+| 100.000 | 1% | 6,356 | 2,865 | 3,491 | 162,85 | 74,80 | 0,29 |
+| 100.000 | 10% | 6,105 | 2,833 | 3,229 | 155,43 | 71,45 | 2,93 |
+| 100.000 | 50% | 5,662 | 2,685 | 2,976 | 122,79 | 56,39 | 14,68 |
+| 100.000 | 100% | 5,218 | 2,438 | 2,587 | 81,82 | 37,60 | 29,38 |
+| 500.000 | 0% | 34,141 | 18,448 | 15,693 | 818,36 | 376,19 | 0,00 |
+
+Com **500 mil linhas sem sobreposição**, a mediana do tempo caiu **46,0%**
+e o espaço lógico diminuiu **54,0%**. O compacto usou 82,19 MB no SQLite
+e 294,00 MB no arquivo auxiliar. Nesse cenário nenhuma confirmação exigiu
+releitura. Com 100 mil linhas e sobreposição total, o teste confirmou 50 mil
+cópias pelo conteúdo completo.
+
+A origem e a posição de cada ocorrência mantida coincidiram nos 33 pares.
+Também conferimos a linhagem contra a Gold em três amostras de 1.000 linhas
+com 0%, 10% e 100% de sobreposição. Os [testes](../../tests/test_benchmark_gold_dedup.py)
+forçam candidatos diferentes sob a mesma chave e verificam a rejeição de
+leituras truncadas. O ganho se limita ao experimento isolado. A Gold de
+produção permanece igual e o tempo anual com esse índice ainda é desconhecido.
+
+Para repetir, use o mesmo `$batch` definido acima e pastas novas. Os JSONs
+registram `payload_comparisons`, `payload_read_bytes`, `payload_bytes` e
+`storage_bytes`. O script remove o arquivo auxiliar ao fim de cada medição.
+
+```powershell
+uv run --locked python scripts/benchmark_gold_dedup.py --compact --batch $batch --rows 10000 100000 --overlap 0 1 10 50 100 --repeat 3 --output data/gold-dedup/compact-2025-01
+uv run --locked python scripts/benchmark_gold_dedup.py --compact --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/compact-2025-500k
+```
+
 #### Alternativas a avaliar
 
 - **Alternativa 6 · Cobertura temporal.** Conferimos `FlightDate` nos Parquets Silver
@@ -170,9 +222,6 @@ e linhas retidas. Os contadores de E/S são do processo.
    fonte sinalizou duplicata interna. Como uma cópia exata precisa ter a mesma
    data, este lote permite testar a dispensa do índice global. Exigir ambas
    as verificações e voltar à comparação completa quando faltar evidência.
-- **Alternativa 3 · Índice compacto.** Avaliar um índice com o hash e uma referência aos
-   valores originais. Confirmar cada correspondência pelo conteúdo completo.
-   Incluir nas medições as leituras e o espaço do armazenamento auxiliar.
 - **Alternativa 7 · Gold incremental.** Janeiro a novembro somaram 6.419.315 linhas e
    dezembro acrescentou 582.304. Comparar a atualização de partições com a
    reconstrução completa, incluindo uma fonte tardia que sobreponha datas.

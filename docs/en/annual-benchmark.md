@@ -161,6 +161,59 @@ and a `rows-<rows>-overlap-<percent>.json` per completed scenario, including
 hashes, medians and individual measurements of wall time, CPU, rows/s,
 process I/O, logical database size and retained rows.
 
+#### Option 3 · Compact index with exact confirmation
+
+The `--compact` mode uses a non-unique SQLite index on the hash. The table
+stores the first occurrence's source and row number, plus the offset and
+length of each record in a temporary file (`rows.bin`). The script writes
+each distinct row's canonical UTF-8 JSON once. For each candidate with the
+same hash, it reads the corresponding bytes and discards a copy only if
+every byte matches. Distinct rows can share a key.
+
+We repeated all 11 scenarios with the same input hashes. Each scenario
+alternates method order across three pairs. Savings are the median of
+current SQLite time minus compact time within each pair. Timing includes
+flushing the auxiliary file buffer. Compact logical storage includes both
+the database and that file, excluding SQLite journals. The last column
+counts bytes read to confirm candidates, including cached reads. All sizes
+use decimal MB.
+
+| Input rows | Overlap | Current (s) | Compact (s) | Saved (s) | Current (MB) | Compact (MB) | Reread (MB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 0% | 0.441 | 0.252 | 0.196 | 16.41 | 7.51 | 0.00 |
+| 10,000 | 1% | 0.441 | 0.232 | 0.207 | 16.29 | 7.49 | 0.03 |
+| 10,000 | 10% | 0.421 | 0.235 | 0.187 | 15.56 | 7.14 | 0.29 |
+| 10,000 | 50% | 0.373 | 0.225 | 0.147 | 12.30 | 5.63 | 1.47 |
+| 10,000 | 100% | 0.329 | 0.233 | 0.094 | 8.18 | 3.75 | 2.94 |
+| 100,000 | 0% | 6.383 | 2.840 | 3.543 | 163.75 | 75.18 | 0.00 |
+| 100,000 | 1% | 6.356 | 2.865 | 3.491 | 162.85 | 74.80 | 0.29 |
+| 100,000 | 10% | 6.105 | 2.833 | 3.229 | 155.43 | 71.45 | 2.93 |
+| 100,000 | 50% | 5.662 | 2.685 | 2.976 | 122.79 | 56.39 | 14.68 |
+| 100,000 | 100% | 5.218 | 2.438 | 2.587 | 81.82 | 37.60 | 29.38 |
+| 500,000 | 0% | 34.141 | 18.448 | 15.693 | 818.36 | 376.19 | 0.00 |
+
+With **500,000 rows and no overlap**, median time fell by **46.0%** and
+logical storage by **54.0%**. The compact method used 82.19 MB in SQLite
+and 294.00 MB in the auxiliary file. No confirmation reads were needed
+in this scenario. With 100,000 rows and full overlap, the benchmark checked
+the complete contents of 50,000 copies.
+
+The retained source and row number matched for every input across all 33
+pairs. We also checked lineage against Gold on three 1,000-row samples
+with 0%, 10% and 100% overlap. The [tests](../../tests/test_benchmark_gold_dedup.py)
+force different candidates to share one key and check that truncated reads
+fail. These gains apply to the isolated experiment. Production Gold remains
+unchanged and annual runtime with this index is still unknown.
+
+To reproduce, reuse `$batch` from above and choose fresh output directories.
+JSON reports include `payload_comparisons`, `payload_read_bytes`, `payload_bytes`
+and `storage_bytes`. The script removes the auxiliary file after each run.
+
+```powershell
+uv run --locked python scripts/benchmark_gold_dedup.py --compact --batch $batch --rows 10000 100000 --overlap 0 1 10 50 100 --repeat 3 --output data/gold-dedup/compact-2025-01
+uv run --locked python scripts/benchmark_gold_dedup.py --compact --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/compact-2025-500k
+```
+
 #### Alternatives to evaluate
 
 - **Option 6 · Date coverage.** We checked `FlightDate` in the verified Silver
@@ -168,9 +221,6 @@ process I/O, logical database size and retained rows.
    flagged internal duplicates. Exact copies must share the same date, so
    this batch is a candidate for skipping the global index. Require both
    checks and fall back to full comparison when evidence is incomplete.
-- **Option 3 · Compact index.** Evaluate an index containing a hash and a reference
-   to the original values. Confirm every match against the complete contents.
-   Include reads and space used by auxiliary storage in the measurements.
 - **Option 7 · Incremental Gold.** January through November accounted for 6,419,315
    rows and December added 582,304. Compare partition updates with a full
    rebuild, including a late source with overlapping dates. A copy with a

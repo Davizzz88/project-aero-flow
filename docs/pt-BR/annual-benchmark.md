@@ -1,0 +1,152 @@
+<p align="center"><a href="../../README.pt-BR.md"><strong>AeroFlow Intelligence</strong></a> &nbsp; / &nbsp; <a href="../en/annual-benchmark.md">English</a> &nbsp;·&nbsp; <strong>Português (Brasil)</strong></p>
+
+# Benchmark anual · janeiro a dezembro de 2025
+
+Os 12 arquivos do BTS somaram **7.001.619 registros** em 3.169.093.156 bytes.
+O processamento inicial levou **2 h 32 min 16 s**. A repetição com os mesmos
+arquivos reutilizou as 25 etapas em **19,21 s**. O identificador do lote Gold
+foi o mesmo nas duas execuções.
+
+A [Gold](../../src/aeroflow/gold/prepare.py) concentrou **91,69%** do tempo
+inicial. Das 35.573 amostras do pipeline, 32.125 apontaram para a chamada
+`seen.execute` em `_lineage_record`, que verifica e insere a linha no índice
+temporário de deduplicação. O banco atingiu **11,45 GB** antes de ser removido.
+Esse é o primeiro trecho a isolar em um experimento controlado. A chave atual
+combina o hash e o conteúdo canônico da linha. Qualquer alternativa precisa
+preservar a comparação exata e a escolha determinística do registro retido.
+
+## O que a medição abrange
+
+O [script de benchmark](../../scripts/benchmark_year.py) chama `run_pipeline_many`
+com doze CSVs locais em ordem cronológica. A primeira execução cria uma raiz de
+dados. A segunda repete a seleção na mesma pasta e no mesmo processo Python.
+O cache do sistema operacional permanece ativo. O cronômetro de cada execução
+inclui Bronze, Silver, Gold e registro no catálogo. Download, extração, início do
+interpretador, auditoria e consultas analíticas ficam fora desse intervalo.
+
+### Tempo e recursos
+
+A rodada de 24 de dezembro de 2026 usou o pipeline de `be5d06a` em Windows 11,
+Ryzen 5 5600 (6 núcleos, 12 processadores lógicos), 16 GB de RAM e SSD NVMe.
+Python 3.14.2, PyArrow 26.0.1, DuckDB 2.0.1, pandas 3.1.2 e psutil 7.2.2.
+As unidades de armazenamento são decimais.
+
+| Medida | Primeira execução | Repetição |
+| --- | ---: | ---: |
+| Bronze, 12 fontes | 5,98 s | 10,60 s |
+| Silver, 12 fontes | 752,08 s | 3,67 s |
+| Gold, 1 lote | 8.377,06 s | 3,40 s |
+| Pipeline completo, incluindo orquestração | 9.136,09 s | 19,21 s |
+| CPU do processo | 1.653,56 s | 14,45 s |
+| Pico de RSS amostrado durante o pipeline | 341,59 MB | 224,43 MB |
+| Leitura do processo | 328,22 GB | 21,58 GB |
+| Escrita do processo | 172,59 GB | 3,17 GB |
+| Etapas reutilizadas | 0 de 25 | 25 de 25 |
+
+O processamento inicial fez em média 766 registros/s. O arquivo temporário
+SQLite da Silver chegou a 153,08 MB. Ao final, os diretórios de Bronze, Silver e
+Gold ocupavam respectivamente 3,17 GB, 617,36 MB e 1,31 GB, além dos arquivos de
+origem e do catálogo. A repetição ainda lê e verifica dados. Na Bronze, o
+pipeline prepara uma cópia e calcula o hash mesmo ao reconhecer uma fonte já
+publicada. O tempo dessa camada aumentou na segunda passagem.
+
+Nessa rodada, uma observação adicional do progresso no catálogo e do arquivo
+`seen.sqlite3` mostrou uma queda no ritmo da Gold. Entre 1.450.000 e 2.435.000
+linhas, o processamento atingiu 1.037 linhas/s e o banco cresceu de 2,38 para
+3,98 GB. Entre 5.945.000 e 6.965.000 linhas, foram 598 linhas/s e o banco cresceu
+de 9,73 para 11,39 GB. Essas janelas mostram uma associação. Para investigar a
+causa, compare o custo de construir o índice com o de ler e serializar as
+mesmas linhas, mantendo a ordem e a seleção fixas.
+
+### Consultas e cobertura
+
+A auditoria levou 14,07 s. A abertura verificada da sessão analítica levou
+1,12 s. A tabela mostra cinco consultas por agrupamento na mesma sessão
+Python, na ordem apresentada. O tempo inclui o cálculo dos quantis e a criação
+das linhas de resultado. Serialização, rede e chamadas HTTP ficam de fora.
+
+| Agrupamento | Grupos | Mediana | Mínimo–máximo |
+| --- | ---: | ---: | ---: |
+| Geral | 1 | 5,45 s | 4,53–6,70 s |
+| Mês | 12 | 9,38 s | 8,26–10,53 s |
+| Companhia | 14 | 11,99 s | 10,85–12,63 s |
+| Rota com sentido definido | 6.938 | 12,54 s | 12,35–13,30 s |
+
+Os 365 dias tiveram registros. A auditoria não encontrou IDs de aeroportos
+desconhecidos, linhas em quarentena, chaves candidatas repetidas nem cópias
+exatas excluídas. Uma conferência independente com DuckDB nos CSVs originais
+reproduziu, mês a mês, as contagens de registros, cancelamentos, desvios e os
+numeradores e denominadores das duas taxas de atraso.
+
+| Indicador | Eventos | Base | Taxa |
+| --- | ---: | ---: | ---: |
+| Atraso na partida | 1.499.155 | 6.898.743 | 21,73% |
+| Atraso na chegada | 1.534.638 | 6.879.484 | 22,31% |
+| Cancelamento | 102.876 | 7.001.619 | 1,47% |
+| Desvio | 19.258 | 7.001.619 | 0,28% |
+
+Dos voos cancelados, 4.285 tinham atraso de partida preenchido. Eles entraram
+na taxa de cancelamento e ficaram fora das duas taxas de atraso. Em setembro,
+um voo sem cancelamento nem desvio estava sem medida de atraso na chegada.
+Ele permaneceu no lote e ficou fora do denominador desse indicador.
+
+## Como reproduzir a rodada
+
+1. Use o [conjunto Reporting Carrier do BTS](https://transtats.bts.gov/Fields.asp?gnoyr_VQ=FGJ).
+   Salve a [tabela de aeroportos](https://www.transtats.bts.gov/Download_Lookup.asp?Y11x72=Y_NVecbeg_VQ)
+   em `data/bts-2025/airport-lookup`. A referência e os arquivos de origem podem mudar.
+2. Baixe os 12 ZIPs da tabela abaixo. Extraia o CSV de cada ZIP para
+   `data/bts-2025/`. Mantenha os nomes originais, incluindo os parênteses em
+   `On_Time_Reporting_Carrier_On_Time_Performance_(1987_present)_2025_1.csv`.
+3. Execute os comandos na raiz do projeto. Escolha um novo diretório de saída
+   para cada experimento. O script recusa uma pasta existente para evitar a
+   reutilização acidental de resultados.
+
+```powershell
+uv sync --locked
+uv run --locked python scripts/benchmark_year.py --year 2025 --inputs data/bts-2025 --output data/bts-2025/annual-01 --repeat 5
+```
+
+| Mês (ZIP) | Registros | SHA-256 do CSV |
+| --- | ---: | --- |
+| [2025-01](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_1.zip) | 539.747 | `d7c7d59452cad1215d9605e8ff350a4bad7282750765084fe57928a5ad275453` |
+| [2025-02](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_2.zip) | 504.884 | `fd6b7aa423cfe89be9d8dfa9374ffe23e6d42ea306b710b58313dba0ca0cfa0e` |
+| [2025-03](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_3.zip) | 600.872 | `ba031a484a67f743869bc1284a09fa1de61cf35a6da010e87674a3dc128590d0` |
+| [2025-04](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_4.zip) | 583.950 | `1124d8e68633acc2aeff5e1f1994a6bdc90af18370aa0440ad8bcbd2928f3307` |
+| [2025-05](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_5.zip) | 605.648 | `644c6d36949a7d563b7dc44a3f5fe4091edfcf12384b7b1cd89324536e57f5f8` |
+| [2025-06](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_6.zip) | 611.575 | `a5b0b743e01ea5c06fe721f4435923cab6ffc400b714823b614e187a2bea833e` |
+| [2025-07](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_7.zip) | 631.428 | `8e1889b42eb9a78bad273d7bb415305e4fe86af4d154fe40203484c402081eb5` |
+| [2025-08](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_8.zip) | 602.378 | `8300437f9b545871a3914fe33e4855fa15e3237c6aa3f6996d7e3f34abe6167f` |
+| [2025-09](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_9.zip) | 562.439 | `6b189acc187fcb51deb4821f12b87ab68b43a1ea2a34e3bb073a8fd807b1120b` |
+| [2025-10](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_10.zip) | 605.844 | `1162446fa628fd43729e28f5741bd1ad5b2a8012deace8efff6595c69f1b3070` |
+| [2025-11](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_11.zip) | 570.550 | `6d6d63f3bb312a6695d4a8b17958bc47e4e71fdf7396ec882c9c9a61faa6efc2` |
+| [2025-12](https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2025_12.zip) | 582.304 | `ed0a645562652fe2d816fbcb13ba46df6e3306344d9c4728c7ce5fe57bbd0db5` |
+
+- Lote Gold v2 · `aa59b240dd85dd87f5e4fa33be742d5d8279f1a76195de083c48beff53364f0d`
+- Tabela de aeroportos (SHA-256) · `f92b5c2b90620432e020ee8a700c825acdf6ee8d306a8e815e79b13a80664ab7`
+
+## Como ler os resultados locais
+
+| Arquivo | Conteúdo |
+| --- | --- |
+| `environment.json` | Início em UTC, ano, plataforma, Python, pacotes, núcleos e memória RAM |
+| `fresh.json`, `replay.json` | Tempo decorrido, tempo de CPU, E/S do processo, memória e arquivos SQLite temporários por amostragem, pontos de execução, histórico e etapas do catálogo |
+| `audit.json` | Tempo de auditoria, ID do lote, cobertura mensal, verificações de aeroportos, qualidade e populações de atraso |
+| `queries.json` | Tempo de abertura da sessão verificada, quantidade de grupos, tempos individuais e medianas |
+
+A cada amostra, o monitor registra o ponto mais interno do código do AeroFlow na
+pilha de chamadas da thread do pipeline e espera 250 ms. As contagens ajudam a
+localizar trechos custosos. O escalonamento e as chamadas nativas podem enviesar
+a amostra. Meça as operações individualmente antes de atribuir uma duração a
+uma função específica. Os picos de memória residente (RSS) e de tamanho dos
+bancos temporários são máximos observados. No Windows, os contadores de E/S do
+processo podem incluir operações em cache. O espaço em disco também precisa
+acomodar CSVs originais, camadas persistentes, diários e arquivos intermediários.
+
+Uma rodada em uma máquina serve como referência. A comparação entre a primeira
+execução e a repetição mede o reaproveitamento. Para comprovar uma otimização,
+repita os processamentos iniciais com as mesmas entradas e o mesmo hardware,
+alterando uma variável por vez. Antes de aceitar a mudança, compare registros
+retidos, linhagem, motivos de exclusão, contagens e indicadores.
+
+[Decisões de arquitetura](architecture-decisions.md) · [Pipeline](pipeline.md) · [Observabilidade](observability.md) · [Contrato de Gold](gold-contract.md)

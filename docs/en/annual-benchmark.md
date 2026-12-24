@@ -8,11 +8,9 @@ reused all 25 stages in **19.21 s**. Both runs produced the same Gold batch ID.
 
 [Gold](../../src/aeroflow/gold/prepare.py) accounted for **91.69%** of the
 initial wall time. Of the 35,573 pipeline samples, 32,125 pointed to
-`seen.execute` in `_lineage_record`, where SQLite checks and inserts each row
-in the temporary deduplication index. This database reached **11.45 GB** before
-cleanup. Isolate that operation first in a controlled experiment. The current
-key combines a hash and the canonical row contents. Any alternative must
-preserve exact comparison and deterministic selection of the retained record.
+`seen.execute` in `_lineage_record` (**90.31% of samples**). The temporary database
+reached **11.45 GB** before cleanup. The [Gold investigation](#gold-investigation)
+details the observed cost and the three alternatives to evaluate.
 
 ## What the measurements cover
 
@@ -53,9 +51,59 @@ During this run, additional observations of catalog progress and the size of
 `seen.sqlite3` showed Gold slowing down. Between 1,450,000 and 2,435,000 rows,
 throughput averaged 1,037 rows/s and the database grew from 2.38 to 3.98 GB.
 Between 5,945,000 and 6,965,000 rows, throughput averaged 598 rows/s and the
-database grew from 9.73 to 11.39 GB. These windows show an association.
-To investigate the cause, compare the cost of building the index with the cost
-of reading and serializing the same rows, keeping selection and order fixed.
+database grew from 9.73 to 11.39 GB. The roughly 42% drop between windows
+warrants investigating how the cost per row varies with index size.
+
+### Gold investigation
+
+In 2025, all 7,001,619 accepted rows went through `INSERT OR IGNORE`.
+Each row created a new entry. The additional lookup for the retained copy
+only runs when an insert encounters a duplicate. The annual run never took
+that path. Reading `lineage.parquet` confirmed that every row points back
+to its own source and position.
+
+To measure the space used by the key, we recreated the `seen` table in memory
+with SQLite 3.50.4. We followed source hash order in the Gold manifest and
+passed the first 1,000 rows of each file through `_lineage_record`. The JSON
+representation of the 110 original fields, aligned by column name, averaged
+588 bytes per row. The primary key `(hash, raw)` contains that entire string,
+which also appears in the table.
+
+| Structure in the 12,000-row sample | 4,096-byte pages | Allocated bytes |
+| --- | ---: | ---: |
+| Table `seen` | 2,395 | 9,809,920 |
+| Unique index `sqlite_autoindex_seen_1` | 2,397 | 9,818,112 |
+| Catalog `sqlite_schema` | 1 | 4,096 |
+
+We used `dbstat` through APSW 3.55.0.0 to sum `pgsize` by structure in a
+serialized copy of the in-memory database. The index occupied half of that
+sample. The internal breakdown of the deleted annual database is unknown.
+Stack sampling also cannot separate CPU time, cache activity and I/O waits
+inside `seen.execute`. The next control is to measure reading and serializing
+the same rows in the same order with and without the insert.
+
+#### Alternatives to evaluate
+
+- **Option 6 · Date coverage.** We checked `FlightDate` in the verified Silver
+   Parquet files. None of the 66 source pairs shared a date, and no source
+   flagged internal duplicates. Exact copies must share the same date, so
+   this batch is a candidate for skipping the global index. Require both
+   checks and fall back to full comparison when evidence is incomplete.
+- **Option 3 · Compact index.** Evaluate an index containing a hash and a reference
+   to the original values. Confirm every match against the complete contents.
+   Include reads and space used by auxiliary storage in the measurements.
+- **Option 7 · Incremental Gold.** January through November accounted for 6,419,315
+   rows and December added 582,304. Compare partition updates with a full
+   rebuild, including a late source with overlapping dates. A copy with a
+   lower file hash can change the retained source in the new batch. The
+   original batch must remain intact.
+
+These alternatives await measurement. The 19.21 s replay used the same
+selection of 12 files. An incremental load changes the selection.
+The [Gold tests](../../tests/test_gold_prepare.py) cover disjoint dates with
+internal duplicates, reordered columns and a change in the retained copy.
+Each alternative must reproduce the facts, lineage, quarantine and
+per-source counts in the [Gold contract](gold-contract.md).
 
 ### Queries and coverage
 

@@ -9,11 +9,9 @@ foi o mesmo nas duas execuções.
 
 A [Gold](../../src/aeroflow/gold/prepare.py) concentrou **91,69%** do tempo
 inicial. Das 35.573 amostras do pipeline, 32.125 apontaram para a chamada
-`seen.execute` em `_lineage_record`, que verifica e insere a linha no índice
-temporário de deduplicação. O banco atingiu **11,45 GB** antes de ser removido.
-Esse é o primeiro trecho a isolar em um experimento controlado. A chave atual
-combina o hash e o conteúdo canônico da linha. Qualquer alternativa precisa
-preservar a comparação exata e a escolha determinística do registro retido.
+`seen.execute` em `_lineage_record` (**90,31% das amostras**). O banco temporário
+atingiu **11,45 GB** antes de ser removido. A [investigação da Gold](#investigação-da-gold)
+detalha o custo observado e as três alternativas a avaliar.
 
 ## O que a medição abrange
 
@@ -54,9 +52,59 @@ Nessa rodada, uma observação adicional do progresso no catálogo e do arquivo
 `seen.sqlite3` mostrou uma queda no ritmo da Gold. Entre 1.450.000 e 2.435.000
 linhas, o processamento atingiu 1.037 linhas/s e o banco cresceu de 2,38 para
 3,98 GB. Entre 5.945.000 e 6.965.000 linhas, foram 598 linhas/s e o banco cresceu
-de 9,73 para 11,39 GB. Essas janelas mostram uma associação. Para investigar a
-causa, compare o custo de construir o índice com o de ler e serializar as
-mesmas linhas, mantendo a ordem e a seleção fixas.
+de 9,73 para 11,39 GB. A queda de aproximadamente 42% entre as duas janelas
+justifica investigar como o custo por linha varia com o tamanho do índice.
+
+### Investigação da Gold
+
+Em 2025, todas as 7.001.619 linhas aceitas passaram pelo `INSERT OR IGNORE`.
+Cada uma gerou uma entrada nova. A consulta adicional para localizar a cópia
+mantida só ocorre quando a inserção encontra uma duplicata. Esse caminho
+ficou sem uso na rodada anual. A leitura de `lineage.parquet` confirmou que
+cada registro aponta para sua própria fonte e posição.
+
+Para medir o espaço ocupado pela chave, reproduzimos a tabela `seen` em memória
+com SQLite 3.50.4. Seguimos a ordem de hash das fontes no manifesto Gold e
+passamos as primeiras 1.000 linhas de cada arquivo por `_lineage_record`.
+O JSON com os 110 campos originais, alinhados pelo nome da coluna, ocupou
+em média 588 bytes por linha. A chave primária `(hash, raw)` inclui esse texto
+inteiro, que também fica na tabela.
+
+| Estrutura na amostra de 12.000 linhas | Páginas de 4.096 bytes | Bytes alocados |
+| --- | ---: | ---: |
+| Tabela `seen` | 2.395 | 9.809.920 |
+| Índice único `sqlite_autoindex_seen_1` | 2.397 | 9.818.112 |
+| Catálogo `sqlite_schema` | 1 | 4.096 |
+
+Usamos `dbstat` via APSW 3.55.0.0 para somar `pgsize` por estrutura na cópia
+serializada do banco em memória. O índice ocupou metade dessa amostra.
+A distribuição interna do banco anual já removido é desconhecida. A amostragem
+da pilha de chamadas também não separa tempo de CPU, cache e espera por E/S
+dentro de `seen.execute`. O próximo controle é medir a leitura e a serialização
+das mesmas linhas, na mesma ordem, com e sem a inserção.
+
+#### Alternativas a avaliar
+
+- **Alternativa 6 · Cobertura temporal.** Conferimos `FlightDate` nos Parquets Silver
+   verificados. Nenhum dos 66 pares de fontes compartilhou uma data e nenhuma
+   fonte sinalizou duplicata interna. Como uma cópia exata precisa ter a mesma
+   data, este lote permite testar a dispensa do índice global. Exigir ambas
+   as verificações e voltar à comparação completa quando faltar evidência.
+- **Alternativa 3 · Índice compacto.** Avaliar um índice com o hash e uma referência aos
+   valores originais. Confirmar cada correspondência pelo conteúdo completo.
+   Incluir nas medições as leituras e o espaço do armazenamento auxiliar.
+- **Alternativa 7 · Gold incremental.** Janeiro a novembro somaram 6.419.315 linhas e
+   dezembro acrescentou 582.304. Comparar a atualização de partições com a
+   reconstrução completa, incluindo uma fonte tardia que sobreponha datas.
+   Uma cópia com hash de arquivo menor pode mudar a origem mantida no novo
+   lote. O lote anterior deve continuar íntegro.
+
+Essas alternativas aguardam medição. Os 19,21 s da repetição correspondem
+à mesma seleção de 12 arquivos. Uma carga incremental muda a seleção.
+Os [testes da Gold](../../tests/test_gold_prepare.py) cobrem datas disjuntas com
+duplicatas internas, colunas reordenadas e mudança da ocorrência mantida.
+Cada alternativa deve reproduzir os fatos, a linhagem, a quarentena e as
+contagens por fonte do [contrato Gold](gold-contract.md).
 
 ### Consultas e cobertura
 

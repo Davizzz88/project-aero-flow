@@ -43,6 +43,7 @@ internas. O experimento ainda criava um banco vazio. A versão integrada
 dispensou tanto o banco quanto o arquivo auxiliar. Em relação à referência A, o tempo
 da Gold caiu **98,36%** e o pico de memória do processo subiu **65,77 MB**.
 A [Silver](#diagnóstico-da-silver) passou a ocupar **84,41%** do tempo total.
+Veja os [testes de desempenho da Silver](#experimentos-da-silver).
 
 **Equivalência.** A [comparação independente](../../scripts/compare_gold_years.py)
 confirmou o mesmo lote, manifesto, hashes dos três Parquets e auditoria.
@@ -566,13 +567,11 @@ cache e não medem diretamente o tráfego físico do SSD. Na reconstrução dire
 de julho, o processo leu 8,77 GB e escreveu 6,33 GB. O volume de escrita
 próximo ao ensaio dos índices reforça a prioridade de investigar o SQLite.
 
-### Próximo experimento
+### Limites do diagnóstico
 
-Testar primeiro a representação binária da chave candidata apenas no SQLite
-temporário, mantendo o hexadecimal no Parquet. Medir separadamente o efeito
-de `WITHOUT ROWID` e do tamanho do cache. Investigar separadamente as
-conversões numéricas e de horário de `validate_row`.
-O perfil registrou 6.314.280 chamadas de `_number` em julho.
+O perfil registrou 6.314.280 chamadas de `_number` em julho. Os
+[experimentos da Silver](#experimentos-da-silver) avaliam as conversões,
+os índices, a serialização e o processamento paralelo por arquivo.
 
 Os tempos dos ensaios isolados não devem ser somados nem extrapolados para
 o ano. Julho não contém rejeições ou duplicatas. Os [testes](../../tests/test_benchmark_silver.py)
@@ -589,6 +588,138 @@ ficam em memória apenas durante o diagnóstico.
 $id = "8e1889b42eb9a78bad273d7bb415305e4fe86af4d154fe40203484c402081eb5"
 uv run --locked python -m scripts.benchmark_silver --source "data/bts-2025/production-01/bronze/$id.raw" --output data/bts-2025/silver-july-01 --profile --prepare-repeat 3 --repeat 4
 uv run --locked python -c "import pstats; pstats.Stats('data/bts-2025/silver-july-01/silver.prof').strip_dirs().sort_stats('cumulative').print_stats(30)"
+```
+
+## Experimentos da Silver
+
+O objetivo foi reduzir o tempo de construção por arquivo e avaliar a execução
+de meses independentes em paralelo. A [Silver v7](../../src/aeroflow/validation/silver.py)
+continua sendo a referência. O código experimental vive em `scripts/`.
+
+### Critérios de equivalência
+
+- Reproduzir os dois indicadores de repetição por linha na ordem do CSV.
+  Uma chave candidata incompleta conserva o valor nulo.
+- Exigir as seis contagens originais e os mesmos SHA-256 de `silver.parquet`
+  e `quarantine.parquet`. Essa comparação inclui ordem, motivos, chaves,
+  procedência e grupos de linhas. Usamos o tamanho padrão de 10.000 linhas.
+- Usar pastas temporárias independentes e recusar pastas de resultados já
+  existentes. Uma falha interrompe o ensaio antes do resumo.
+- Separar a medição de índices da reconstrução dos Parquets. Os percentuais
+  abaixo comparam medianas dentro do mesmo ensaio.
+
+### Cache e conjuntos em memória
+
+O [ensaio dos índices](../../scripts/benchmark_silver_indexes.py) repetiu
+631.428 pares de chaves de julho em quatro rodadas com ordem rotativa.
+Cada cenário começou em um processo novo. O tempo inclui ler os 61,88 MB
+de chaves temporárias e verificar os indicadores. A preparação das chaves
+e a abertura e o fechamento do banco ficam de fora. A alternativa 3 mudou
+apenas o cache. A alternativa 5 usou dois conjuntos Python por arquivo.
+
+| Estratégia | Tempo | CPU | Pico RSS | Leitura | Escrita | Temporários do índice |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite padrão | 19,132 s | 18,83 s | 112,93 MB | 7.864 MB | 6.278 MB | 153,57 MB |
+| Cache de 32 MiB | 7,858 s | 7,82 s | 151,36 MB | 1.555 MB | 1.617 MB | 152,66 MB |
+| Cache de 128 MiB | 3,843 s | 3,83 s | 275,07 MB | 62 MB | 37 MB | 78,60 MB |
+| Dois conjuntos | 0,666 s | 0,66 s | 314,99 MB | 62 MB | 0 MB | 0 MB |
+
+O cache de 128 MiB reduziu o tempo em **79,91%**. Os conjuntos reduziram
+o tempo em **96,52%** e aumentaram o pico de memória em cerca de 202 MB
+frente ao padrão. Os temporários incluem o banco e arquivos auxiliares
+antes do fechamento, sem o arquivo comum de chaves. O tamanho observado
+depende de quantas páginas já saíram do cache. A E/S é a do processo.
+
+### Conversões, serialização e PyArrow
+
+O [segundo ensaio](../../scripts/benchmark_silver_variants.py) reconstruiu os
+Parquets das primeiras 50.000 linhas de julho em três rodadas, alternando
+a posição dos cenários. A amostra foi regravada como CSV com referência
+própria. Os tempos incluem iniciar e encerrar o processo. Todos os modos
+usam o mesmo gravador experimental e blocos de 10.000 registros.
+
+| Modo | Mudança | Tempo | CPU | Pico RSS |
+| --- | --- | ---: | ---: | ---: |
+| `default` | SQLite padrão | 4,440 s | 3,62 s | 220,68 MB |
+| `cache128` | Cache de 128 MiB | 3,707 s | 2,84 s | 227,44 MB |
+| `sets` | Dois conjuntos | 3,222 s | 2,39 s | 226,26 MB |
+| `numeric` | Conjuntos e conversões otimizadas | 2,640 s | 1,80 s | 222,50 MB |
+| `encoder` | Conjuntos e codificador JSON reutilizado | 3,099 s | 2,28 s | 226,65 MB |
+| `arrow` | Conversões com horários vetorizados e conjuntos | 2,637 s | 1,81 s | 225,40 MB |
+| `fast` | Conjuntos, conversões escalares e codificador | 2,533 s | 1,70 s | 222,88 MB |
+| `vector` | Conjuntos, conversões com Arrow e codificador | 2,554 s | 1,73 s | 225,23 MB |
+
+As [variantes de transformação](../../scripts/silver_variants.py) isolam
+três decisões.
+
+- **6 · Conversões.** Tratar os formatos comuns de hora, atraso e indicador,
+  com caches de até 4.096 valores para horários e atrasos. Encaminhar casos
+  fora desse caminho ao validador v7. A mediana caiu 18,05% frente a `sets`.
+- **7 · JSON.** Reutilizar o codificador da linha e da chave candidata com
+  as mesmas opções. A redução isolada foi de 3,80% frente a `sets`.
+- **8 · PyArrow.** Converter as quatro colunas de horários em minutos por
+  bloco. Incluímos construir os vetores e recuperar os valores em Python.
+  O restante da validação continua por linha. A diferença de 0,82% entre
+  `vector` e `fast` é pequena diante da variação das três rodadas.
+
+A combinação escalar `fast` reduziu a mediana em **42,95%** frente a
+`default`. Selecionamos essa combinação para o teste mensal pela simplicidade
+e pelo resultado próximo ao da versão vetorizada.
+
+### Paralelismo por mês
+
+A alternativa 9 processou julho e fevereiro completos, os meses de maior e
+menor volume de 2025. Cada cenário leu as mesmas **1.136.312 linhas** em
+uma rodada. Um processo executou ambos os arquivos em sequência. Dois
+processos receberam um arquivo cada. Cada arquivo teve uma raiz exclusiva.
+
+| Implementação | Processos | Tempo | CPU somada | Soma dos picos RSS | Leituras | Escritas |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Silver v7 | 1 | 124,65 s | 112,69 s | 154,70 MB | 15,461 GB | 11,246 GB |
+| Silver v7 | 2 | 65,96 s | 113,83 s | 302,85 MB | 15,461 GB | 11,246 GB |
+| Protótipo `fast` | 1 | 39,35 s | 38,41 s | 420,81 MB | 1,643 GB | 0,100 GB |
+| Protótipo `fast` | 2 | 22,60 s | 39,12 s | 761,31 MB | 1,643 GB | 0,100 GB |
+
+O paralelismo reduziu o tempo da Silver v7 em **47,08%** e o do protótipo em
+**42,55%**. O tempo inclui a criação e o encerramento dos processos. CPU e E/S
+são somadas dentro das tarefas. A soma dos picos de memória dos processos
+exclui o coordenador e pode superar o pico simultâneo.
+
+As contagens e os hashes dos dois Parquets de cada mês coincidiram em todos
+os cenários. A referência chama `build_silver`, publica em uma pasta isolada e
+verifica o lote. O protótipo escreve Parquets temporários e confere contagens
+e hashes, sem o diário de execuções, o manifesto ou a publicação atômica.
+A comparação entre os gravadores é indicativa. Nenhum cenário exercitou
+concorrência no catálogo compartilhado, Bronze ou Gold.
+
+### Decisão e limites
+
+O candidato para um próximo ensaio é `fast` com **um processo**. Ele permite
+medir a integração das transformações antes de introduzir concorrência.
+Os conjuntos crescem com as chaves distintas. Para entradas maiores ou RAM
+limitada, manter o cache SQLite de 128 MiB como opção de comparação. O
+paralelismo merece uma avaliação separada com um limite de memória e testes
+de falhas, recuperação, publicação e reuso no catálogo compartilhado.
+
+Os meses reais não contêm cópias ou rejeições. Os
+[testes](../../tests/test_benchmark_silver.py) cobrem esses casos, inclusive
+na fronteira entre blocos, e comparam as conversões de horário para todos
+os textos de quatro dígitos. A amostra e os dois meses não estimam o ganho
+do pipeline anual. A implementação de produção permanece igual.
+
+### Reprodução dos experimentos da Silver
+
+Após a [rodada anual](#como-reproduzir-a-rodada), use uma pasta nova por
+comando. O primeiro grava `indexes.json`. Os demais gravam `round-N.json` e
+`summary.json`. Os arquivos de dados e os resultados detalhados ficam locais.
+
+```powershell
+$bronze = "data/bts-2025/production-01/bronze"
+$july = "$bronze/8e1889b42eb9a78bad273d7bb415305e4fe86af4d154fe40203484c402081eb5.raw"
+$feb = "$bronze/fd6b7aa423cfe89be9d8dfa9374ffe23e6d42ea306b710b58313dba0ca0cfa0e.raw"
+uv run --locked python -m scripts.benchmark_silver_indexes --source $july --output data/bts-2025/silver-711-indexes --repeat 4
+uv run --locked python -m scripts.benchmark_silver_variants --sources $july --rows 50000 --modes default cache128 sets numeric encoder arrow fast vector --repeat 3 --output data/bts-2025/silver-711-prefix
+uv run --locked python -m scripts.benchmark_silver_variants --sources $july $feb --modes production fast --workers 1 2 --repeat 1 --output data/bts-2025/silver-711-full
 ```
 
 ## Como reproduzir a rodada

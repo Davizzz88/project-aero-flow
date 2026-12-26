@@ -42,7 +42,7 @@ were disjoint across sources and Silver flagged no internal copies. The
 experiment still created an empty database. Integrated C skips both the
 database and the auxiliary file. Compared with A, Gold time fell **98.36%**
 and peak process memory rose **65.77 MB**. [Silver](#silver-diagnostics) now accounts for **84.41%**
-of total runtime.
+of total runtime. See the [Silver performance tests](#silver-experiments).
 
 **Equivalence.** The [independent comparison](../../scripts/compare_gold_years.py)
 confirmed the same batch, manifest, checksums of all three Parquet files and
@@ -563,13 +563,11 @@ cannot directly measure physical SSD traffic. The standalone July build
 read 8.77 GB and wrote 6.33 GB. The similar write volume in the isolated
 index run supports investigating SQLite first.
 
-### Next experiment
+### Diagnostic limits
 
-Test binary candidate keys in temporary SQLite storage first, keeping
-hexadecimal values in Parquet. Measure the effects of `WITHOUT ROWID`
-and cache size separately. Investigate numeric and time conversions in
-`validate_row` independently. The profiler recorded 6,314,280 calls to
-`_number` in July.
+The profiler recorded 6,314,280 calls to `_number` in July. The
+[Silver experiments](#silver-experiments) evaluate conversions, indexing,
+serialization and parallel processing by source.
 
 The isolated timings cannot be added or projected to a full year. July
 contains no rejections or duplicates. The [tests](../../tests/test_benchmark_silver.py)
@@ -586,6 +584,138 @@ keeps keys in memory only for the duration of the benchmark.
 $id = "8e1889b42eb9a78bad273d7bb415305e4fe86af4d154fe40203484c402081eb5"
 uv run --locked python -m scripts.benchmark_silver --source "data/bts-2025/production-01/bronze/$id.raw" --output data/bts-2025/silver-july-01 --profile --prepare-repeat 3 --repeat 4
 uv run --locked python -c "import pstats; pstats.Stats('data/bts-2025/silver-july-01/silver.prof').strip_dirs().sort_stats('cumulative').print_stats(30)"
+```
+
+## Silver experiments
+
+We measured build time per source and tested processing independent months
+in parallel. [Silver v7](../../src/aeroflow/validation/silver.py) remains
+the reference. All experiments live in `scripts/`.
+
+### Equivalence criteria
+
+- Reproduce both repeat flags in CSV order. An incomplete candidate key
+  keeps its null repeat flag.
+- Require all six counts and matching SHA-256 checksums for both
+  `silver.parquet` and `quarantine.parquet`. This checks ordering, reasons,
+  keys, provenance and row groups. We used the default batch size of 10,000.
+- Use independent temporary directories and refuse existing results
+  directories. A failure stops the trial before the summary.
+- Measure indexing separately from Parquet builds. Percentages compare
+  medians within the same experiment.
+
+### Cache and in-memory sets
+
+The [index benchmark](../../scripts/benchmark_silver_indexes.py) replayed
+631,428 pairs of July keys in four rounds with rotating order. Each case
+started in a fresh process. Timing includes reading 61.88 MB of temporary
+keys and checking the flags. It excludes preparing the keys and opening and
+closing the database. Option 3 changed only the cache. Option 5 kept two
+Python sets per source.
+
+| Strategy | Wall time | CPU | Peak RSS | Reads | Writes | Temporary index files |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Default SQLite | 19.132 s | 18.83 s | 112.93 MB | 7,864 MB | 6,278 MB | 153.57 MB |
+| 32 MiB cache | 7.858 s | 7.82 s | 151.36 MB | 1,555 MB | 1,617 MB | 152.66 MB |
+| 128 MiB cache | 3.843 s | 3.83 s | 275.07 MB | 62 MB | 37 MB | 78.60 MB |
+| Two sets | 0.666 s | 0.66 s | 314.99 MB | 62 MB | 0 MB | 0 MB |
+
+The 128 MiB cache reduced time by **79.91%**. Sets reduced time by
+**96.52%** and increased peak memory by about 202 MB over the default.
+Temporary storage includes the database and side files before closing,
+excluding the shared key file. Observed size depends on how many pages
+have left the cache. I/O counters describe the process.
+
+### Conversions, serialization and PyArrow
+
+The [second experiment](../../scripts/benchmark_silver_variants.py) rebuilt
+both Parquet files from the first 50,000 July records in three rounds with
+rotating order. We wrote the sample as a new CSV with its own reference.
+Times include starting and stopping the worker. All scenarios use the same
+experimental writer and blocks of 10,000 records.
+
+| Mode | Change | Wall time | CPU | Peak RSS |
+| --- | --- | ---: | ---: | ---: |
+| `default` | Default SQLite | 4.440 s | 3.62 s | 220.68 MB |
+| `cache128` | 128 MiB cache | 3.707 s | 2.84 s | 227.44 MB |
+| `sets` | Two sets | 3.222 s | 2.39 s | 226.26 MB |
+| `numeric` | Sets and optimized conversions | 2.640 s | 1.80 s | 222.50 MB |
+| `encoder` | Sets and a reused JSON encoder | 3.099 s | 2.28 s | 226.65 MB |
+| `arrow` | Conversions with vectorized times and sets | 2.637 s | 1.81 s | 225.40 MB |
+| `fast` | Sets, scalar conversions and encoder | 2.533 s | 1.70 s | 222.88 MB |
+| `vector` | Sets, Arrow conversions and encoder | 2.554 s | 1.73 s | 225.23 MB |
+
+The [row transformations](../../scripts/silver_variants.py) isolate three
+decisions.
+
+- **6 · Conversions.** Handle common time, delay and flag formats, caching
+  up to 4,096 values each for times and delays. Send other cases to the v7
+  validator. Median time fell 18.05% compared with `sets`.
+- **7 · JSON.** Reuse the encoder for rows and candidate keys with the same
+  settings. This alone reduced time by 3.80% compared with `sets`.
+- **8 · PyArrow.** Convert the four time columns to minutes per block.
+  Timing includes building arrays and returning values to Python. Other
+  validation still runs per row. The 0.82% gap between `vector` and `fast`
+  is small compared with the variation across three rounds.
+
+The scalar combination `fast` reduced median time by **42.95%** compared
+with `default`. We selected it for the monthly trial because it was simpler
+and performed similarly to the vectorized version.
+
+### Parallel builds by month
+
+Option 9 processed all of July and February, the highest and lowest volume
+months of 2025. Each scenario read the same **1,136,312 rows** in one run.
+One worker processed both files sequentially. Two workers processed one file
+each. Each file had its own output root.
+
+| Implementation | Workers | Wall time | Total CPU | Sum of peak RSS | Reads | Writes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Silver v7 | 1 | 124.65 s | 112.69 s | 154.70 MB | 15.461 GB | 11.246 GB |
+| Silver v7 | 2 | 65.96 s | 113.83 s | 302.85 MB | 15.461 GB | 11.246 GB |
+| Prototype `fast` | 1 | 39.35 s | 38.41 s | 420.81 MB | 1.643 GB | 0.100 GB |
+| Prototype `fast` | 2 | 22.60 s | 39.12 s | 761.31 MB | 1.643 GB | 0.100 GB |
+
+Parallel execution reduced Silver v7 time by **47.08%** and prototype time
+by **42.55%**. Wall time includes worker startup and shutdown. CPU and I/O
+are summed within tasks. Summed worker memory peaks exclude the coordinator
+and may exceed simultaneous peak memory.
+
+Counts and checksums of both Parquet files per month matched across all
+scenarios. The reference calls `build_silver`, publishes in an isolated
+directory and verifies the batch. The prototype writes temporary Parquet
+files and checks counts and hashes, skipping the run journal, manifest and
+atomic publication. Comparisons across writers are indicative. No scenario
+exercised concurrent access to the shared catalog, Bronze or Gold.
+
+### Decision and limits
+
+The candidate for the next trial is `fast` with **one worker**. This lets
+us measure integration of the transformations before adding concurrency.
+Sets grow with distinct keys. For larger inputs or limited RAM, retain the
+128 MiB SQLite cache as a comparison option. Evaluate parallelism separately
+with a memory budget and tests for failure, recovery, publication and reuse
+in the shared catalog.
+
+Neither month contains duplicates or rejected rows. The
+[tests](../../tests/test_benchmark_silver.py) cover these cases, including
+block boundaries, and compare time conversions for every four-digit string.
+The sample and two months cannot predict annual pipeline savings. Production
+code remains unchanged.
+
+### Reproducing the Silver experiments
+
+After the [annual run](#how-to-reproduce-this-run), choose a fresh directory
+per command. The first writes `indexes.json`. The others write `round-N.json`
+and `summary.json`. Data files and detailed results stay local.
+
+```powershell
+$bronze = "data/bts-2025/production-01/bronze"
+$july = "$bronze/8e1889b42eb9a78bad273d7bb415305e4fe86af4d154fe40203484c402081eb5.raw"
+$feb = "$bronze/fd6b7aa423cfe89be9d8dfa9374ffe23e6d42ea306b710b58313dba0ca0cfa0e.raw"
+uv run --locked python -m scripts.benchmark_silver_indexes --source $july --output data/bts-2025/silver-711-indexes --repeat 4
+uv run --locked python -m scripts.benchmark_silver_variants --sources $july --rows 50000 --modes default cache128 sets numeric encoder arrow fast vector --repeat 3 --output data/bts-2025/silver-711-prefix
+uv run --locked python -m scripts.benchmark_silver_variants --sources $july $feb --modes production fast --workers 1 2 --repeat 1 --output data/bts-2025/silver-711-full
 ```
 
 ## How to reproduce this run

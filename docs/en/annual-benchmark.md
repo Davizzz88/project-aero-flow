@@ -214,20 +214,76 @@ uv run --locked python scripts/benchmark_gold_dedup.py --compact --batch $batch 
 uv run --locked python scripts/benchmark_gold_dedup.py --compact --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/compact-2025-500k
 ```
 
-#### Alternatives to evaluate
+#### Option 6 · Date coverage
 
-- **Option 6 · Date coverage.** We checked `FlightDate` in the verified Silver
-   Parquet files. None of the 66 source pairs shared a date, and no source
-   flagged internal duplicates. Exact copies must share the same date, so
-   this batch is a candidate for skipping the global index. Require both
-   checks and fall back to full comparison when evidence is incomplete.
+Identical rows share a `FlightDate`. The `--coverage` mode compares the date
+sets of verified Silver sources. It skips the global index only when those
+sets are disjoint and neither the manifests nor the `is_exact_duplicate`
+flags indicate internal copies. Each row then retains its own source and
+position without serialization, per-row hashing or SQLite.
+
+A single shared date, an internal duplicate flag or incomplete date or flag
+data triggers Gold's full exact comparison for the entire batch. A shared date
+alone never removes a row. Integrity or provenance failures stop the test.
+The benchmark requires a reference batch of distinct accepted rows so it
+can control which copies it introduces into the samples.
+
+**Annual coverage.** Across three reads of the date, duplicate and source
+columns for 7,001,619 records in 2025 per run, median check times were
+**0.425 s** and **0.417 s**. None of the 66 source pairs shared any of the 365 dates, and
+no source flagged internal copies. We independently checked that existing
+Gold facts and lineage preserve the values, source and position of every
+Silver row. The annual timing covers only the decision after file verification.
+We did not time a new annual Gold build.
+
+**Isolated comparison.** We repeated the 11 scenarios with the same CSVs
+as before. We built and verified Silver for each pair of CSVs before timing.
+Both times include reading CSVs, checking lineage and setting up the database
+when needed. The check column shows the median portion of the alternative's time spent
+choosing a path, in milliseconds. The last column gives the median of three
+paired differences in seconds (current minus alternative). Negative values
+indicate a slowdown.
+
+| Input rows | Overlap | Path | Check (ms) | Current (s) | Alternative (s) | Saved (s) |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 10,000 | 0% | No index | 3.18 | 0.455 | 0.061 | 0.394 |
+| 10,000 | 1% | SQLite | 3.57 | 0.459 | 0.468 | 0.011 |
+| 10,000 | 10% | SQLite | 3.06 | 0.451 | 0.452 | -0.001 |
+| 10,000 | 50% | SQLite | 2.75 | 0.397 | 0.394 | 0.002 |
+| 10,000 | 100% | SQLite | 3.15 | 0.348 | 0.351 | -0.003 |
+| 100,000 | 0% | No index | 12.10 | 6.556 | 0.594 | 5.991 |
+| 100,000 | 1% | SQLite | 14.05 | 6.613 | 6.776 | -0.321 |
+| 100,000 | 10% | SQLite | 10.73 | 6.418 | 6.325 | 0.096 |
+| 100,000 | 50% | SQLite | 11.56 | 5.892 | 6.144 | -0.148 |
+| 100,000 | 100% | SQLite | 10.49 | 5.135 | 5.114 | 0.024 |
+| 500,000 | 0% | No index | 40.40 | 37.550 | 2.859 | 34.691 |
+
+With 500,000 inputs and no overlap, median time fell by **92.4%** and the
+experiment avoided 818.36 MB of global index storage. CSV and Silver storage
+is still required. In all eight scenarios with copies, SQLite processed
+every row and time differences went in both directions. Retained source
+and row numbers matched in all 33 pairs. The [tests](../../tests/test_benchmark_gold_dedup.py)
+also cover shared dates without copies and internal copies in sources
+with disjoint dates.
+
+To reproduce, use the `$batch` defined above and fresh directories. See
+`batch-coverage.json` for batch coverage and each alternative trial's
+`coverage.decision` and `coverage_seconds` for the decision and its cost.
+
+```powershell
+uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch --rows 10000 100000 --overlap 0 1 10 50 100 --repeat 3 --output data/gold-dedup/coverage-2025-01
+uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/coverage-2025-500k
+```
+
+#### Alternative to evaluate
+
 - **Option 7 · Incremental Gold.** January through November accounted for 6,419,315
    rows and December added 582,304. Compare partition updates with a full
    rebuild, including a late source with overlapping dates. A copy with a
    lower file hash can change the retained source in the new batch. The
    original batch must remain intact.
 
-These alternatives await measurement. The 19.21 s replay used the same
+This alternative awaits measurement. The 19.21 s replay used the same
 selection of 12 files. An incremental load changes the selection.
 The [Gold tests](../../tests/test_gold_prepare.py) cover disjoint dates with
 internal duplicates, reordered columns and a change in the retained copy.

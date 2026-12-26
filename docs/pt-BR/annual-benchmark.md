@@ -215,20 +215,76 @@ uv run --locked python scripts/benchmark_gold_dedup.py --compact --batch $batch 
 uv run --locked python scripts/benchmark_gold_dedup.py --compact --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/compact-2025-500k
 ```
 
-#### Alternativas a avaliar
+#### Alternativa 6 · Cobertura temporal
 
-- **Alternativa 6 · Cobertura temporal.** Conferimos `FlightDate` nos Parquets Silver
-   verificados. Nenhum dos 66 pares de fontes compartilhou uma data e nenhuma
-   fonte sinalizou duplicata interna. Como uma cópia exata precisa ter a mesma
-   data, este lote permite testar a dispensa do índice global. Exigir ambas
-   as verificações e voltar à comparação completa quando faltar evidência.
+Duas linhas idênticas têm a mesma `FlightDate`. O modo `--coverage` compara os
+conjuntos de datas de cada fonte na Silver verificada. Só dispensa o índice
+global quando os conjuntos são disjuntos e nenhuma fonte sinaliza cópias
+internas, tanto no manifesto quanto em `is_exact_duplicate`. Nesse caso cada
+linha mantém a própria origem, sem serialização, hash por linha ou SQLite.
+
+Uma única data comum, um alerta de duplicata interna ou uma leitura incompleta
+das datas ou dos indicadores exige a comparação exata da Gold em todo o lote.
+Uma data em comum por si só nunca elimina registros. Falhas de integridade ou
+de origem interrompem o teste. O benchmark exige entradas aceitas e distintas
+no lote de referência para controlar as cópias que introduz nas amostras.
+
+**Cobertura anual.** Em três leituras das colunas de data, duplicata e origem
+dos 7.001.619 registros de 2025 por rodada, as medianas foram **0,425 s**
+e **0,417 s**. Nenhum dos 66 pares de fontes compartilhou uma das 365
+datas e nenhuma fonte sinalizou cópias internas. Conferimos separadamente
+que os fatos e a linhagem da Gold existente preservam os valores, o arquivo
+e a posição de cada linha Silver. A medição anual cobre apenas a decisão
+após a verificação dos arquivos. Não cronometramos uma nova Gold anual.
+
+**Comparação isolada.** Repetimos os 11 cenários com os mesmos CSVs dos
+experimentos anteriores. Geramos e verificamos a Silver de cada par de CSVs
+antes da medição. Os dois tempos incluem a leitura dos CSVs, a validação da
+linhagem e a criação do banco quando necessário. A coluna de verificação
+mostra em milissegundos a mediana da parcela do tempo da alternativa usada para decidir
+o caminho. A última coluna é a mediana das três diferenças pareadas em
+segundos (atual menos alternativa). Valores negativos indicam perda de tempo.
+
+| Entradas | Sobreposição | Caminho | Verificação (ms) | Atual (s) | Alternativa (s) | Economia (s) |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 10.000 | 0% | Sem índice | 3,18 | 0,455 | 0,061 | 0,394 |
+| 10.000 | 1% | SQLite | 3,57 | 0,459 | 0,468 | 0,011 |
+| 10.000 | 10% | SQLite | 3,06 | 0,451 | 0,452 | -0,001 |
+| 10.000 | 50% | SQLite | 2,75 | 0,397 | 0,394 | 0,002 |
+| 10.000 | 100% | SQLite | 3,15 | 0,348 | 0,351 | -0,003 |
+| 100.000 | 0% | Sem índice | 12,10 | 6,556 | 0,594 | 5,991 |
+| 100.000 | 1% | SQLite | 14,05 | 6,613 | 6,776 | -0,321 |
+| 100.000 | 10% | SQLite | 10,73 | 6,418 | 6,325 | 0,096 |
+| 100.000 | 50% | SQLite | 11,56 | 5,892 | 6,144 | -0,148 |
+| 100.000 | 100% | SQLite | 10,49 | 5,135 | 5,114 | 0,024 |
+| 500.000 | 0% | Sem índice | 40,40 | 37,550 | 2,859 | 34,691 |
+
+Com 500 mil entradas sem sobreposição, o tempo mediano caiu **92,4%** e o
+teste dispensou os 818,36 MB do índice global. O espaço dos CSVs e da Silver
+continua necessário. Nos oito cenários com cópias, o SQLite processou todas
+as linhas e a diferença de tempo variou nos dois sentidos. As origens e as
+posições mantidas coincidiram nos 33 pares. Os [testes](../../tests/test_benchmark_gold_dedup.py)
+também cobrem datas compartilhadas sem cópias e cópias internas em fontes
+com datas disjuntas.
+
+Para repetir, use `$batch` definido acima e novas pastas. Consulte
+`batch-coverage.json` para a cobertura do lote e `coverage.decision` e
+`coverage_seconds` em cada medição da alternativa para a decisão e seu custo.
+
+```powershell
+uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch --rows 10000 100000 --overlap 0 1 10 50 100 --repeat 3 --output data/gold-dedup/coverage-2025-01
+uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/coverage-2025-500k
+```
+
+#### Alternativa a avaliar
+
 - **Alternativa 7 · Gold incremental.** Janeiro a novembro somaram 6.419.315 linhas e
    dezembro acrescentou 582.304. Comparar a atualização de partições com a
    reconstrução completa, incluindo uma fonte tardia que sobreponha datas.
    Uma cópia com hash de arquivo menor pode mudar a origem mantida no novo
    lote. O lote anterior deve continuar íntegro.
 
-Essas alternativas aguardam medição. Os 19,21 s da repetição correspondem
+Essa alternativa aguarda medição. Os 19,21 s da repetição correspondem
 à mesma seleção de 12 arquivos. Uma carga incremental muda a seleção.
 Os [testes da Gold](../../tests/test_gold_prepare.py) cobrem datas disjuntas com
 duplicatas internas, colunas reordenadas e mudança da ocorrência mantida.

@@ -100,6 +100,11 @@ def test_query_profile_matches_reference_and_cleans_up(tmp_path):
     batch = run_pipeline_many(
         inputs_for_year(tmp_path, 2024)[:1], tmp_path / "trial"
     ).gold
+    with lineage.connect_lineage(batch) as db:
+        plan = db.execute(
+            "EXPLAIN SELECT candidate_position FROM numbered_lineage"
+        ).fetchone()[1]
+        assert "WINDOW" not in plan
     original = options.trial(batch, ("month",), "reference")
     alternative = options.trial(batch, ("month",), "unique")
     assert original["sha256"] == alternative["sha256"]

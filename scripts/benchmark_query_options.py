@@ -6,14 +6,16 @@ import json
 import multiprocessing
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Any
+from unittest.mock import patch
 
 import duckdb
 
-from aeroflow.gold.session import GoldSession
+from aeroflow.gold import lineage, session
 from scripts.benchmark_memory import measure
 from scripts.benchmark_year import GROUPINGS, save
 
@@ -27,16 +29,7 @@ def configure(connection: duckdb.DuckDBPyConnection, option: str) -> bool:
     elif option == "memory":
         connection.execute("SET memory_limit = '1GB'")
     elif option == "unique":
-        duplicate = connection.execute("""
-            SELECT 1 FROM lineage
-            GROUP BY candidate_flight_key HAVING count(*) > 1 LIMIT 1
-        """).fetchone()
-        if duplicate is None:
-            connection.execute("""
-                CREATE OR REPLACE VIEW numbered_lineage AS
-                SELECT *, 1::BIGINT AS candidate_position FROM lineage
-            """)
-            return True
+        return lineage.use_unique_positions(connection)
     elif option != "reference":
         raise ValueError("Unknown query option")
     return False
@@ -53,15 +46,20 @@ def timings(nodes: list[dict[str, Any]]) -> Counter[str]:
 def trial(batch: Path, dims: tuple[str, ...], option: str) -> dict[str, Any]:
     with TemporaryDirectory() as scratch, measure() as memory:
         profile = Path(scratch) / "profile.json"
-        with GoldSession(batch) as session:
-            db = session._open_connection()
+        # Each trial must start with the original ordered view.
+        connect = partial(lineage.connect_lineage, check_unique=False)
+        with (
+            patch.object(session, "connect_lineage", connect),
+            session.GoldSession(batch) as gold,
+        ):
+            db = gold._open_connection()
             start = perf_counter()
             shortcut = configure(db, option)
             setup = perf_counter() - start
             db.execute("SET enable_profiling='json'")
             db.execute("SET profiling_output = ?", [str(profile)])
             with measure() as query:
-                rows = session.summarize(dims)
+                rows = gold.summarize(dims)
             db.execute("PRAGMA disable_profiling")
         plan = json.loads(profile.read_text(encoding="utf8"))
     payload = json.dumps(rows, sort_keys=True, default=str, allow_nan=False)

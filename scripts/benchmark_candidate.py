@@ -1,4 +1,4 @@
-"""Exercise the sequential Silver and analytical candidate in a private data root."""
+"""Compare the sequential pipeline with the original ordered analytical view."""
 
 import argparse
 import json
@@ -16,7 +16,6 @@ from aeroflow.gold import audit, lineage, quality, query, session
 from scripts import benchmark_silver_year as silver
 from scripts import benchmark_year
 from scripts.benchmark_memory import measure
-from scripts.benchmark_query_options import configure
 from scripts.benchmark_year import save
 from scripts.compare_gold_years import read
 from scripts.compare_silver_years import compare_years
@@ -29,10 +28,10 @@ def analytical_candidate(root: Path) -> Iterator[list[bool]]:
     decisions: list[bool] = []
 
     def connect(batch: Path) -> duckdb.DuckDBPyConnection:
-        db = lineage.connect_lineage(batch)
+        db = lineage.connect_lineage(batch, check_unique=False)
         try:
             if batch.resolve().parent == target:
-                decisions.append(configure(db, "unique"))
+                decisions.append(lineage.use_unique_positions(db))
             return db
         except BaseException:
             db.close()

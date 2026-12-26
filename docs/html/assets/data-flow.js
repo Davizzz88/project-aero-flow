@@ -635,6 +635,7 @@ window.addEventListener("beforeprint", () => {
     <h2>${monitoring}</h2>${list(trackingGuide)}
     <h2>${t("Local inventory", "Inventário local")}</h2>${list(inventory.map(([i, l, title, path, writer, desc]) => [title, path + " · " + lifetimes[l] + " · " + writer + " · " + desc]))}
     ${modes.map((name, m) => `<h2>${name}</h2>${tutorial(m)}${reference(m)}`).join("")}
+    <article>${$("annual").innerHTML}</article>
     <h2>${t("July–September 2026", "Julho a setembro de 2026")}</h2>${summaryTable}
     <p>${findings}</p><p>${interpretation}</p><p>${reading}</p><p>${audit}</p><code>${batchId}</code>`;
 });

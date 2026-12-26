@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/banner.pt-BR.svg" alt="AeroFlow Intelligence · Análise de voos dos EUA · Julho a setembro de 2026 · 1.810.625 registros, 12 companhias e 6.263 rotas" width="100%"></p>
+<p align="center"><img src="docs/assets/banner.pt-BR.svg" alt="AeroFlow Intelligence · Benchmark do BTS de 2025 com 7.001.619 registros, 14 companhias e 6.938 rotas direcionais. Carga sequencial em 7 min 01 s." width="100%"></p>
 
 <p align="center">
   <img src="docs/assets/stack.svg" alt="Python 3.14 · FastAPI · DuckDB · SQLite · Apache Parquet" width="585">
@@ -12,7 +12,15 @@ processa os CSVs históricos do [Bureau of Transportation Statistics (BTS)](http
 e calcula taxas de atraso, cancelamento e desvio. Você pode rastrear cada
 registro até a linha de origem e conferir o que entrou em cada cálculo.
 
-<p align="center"><img src="docs/assets/flow.pt-BR.svg" alt="Do CSV do BTS ao JSON via Bronze, Silver, Gold e DuckDB. A Gold também compara os campos originais. A Silver separa as rejeições." width="100%"></p>
+<p align="center"><img src="docs/assets/flow.pt-BR.svg" alt="CLI, API REST e Python compartilham o pipeline. A Bronze preserva o CSV do BTS. A Silver valida e separa a quarentena. A Gold compara os campos originais e salva fatos e linhagem. O DuckDB gera os resultados para relatórios JSON. O SQLite registra as execuções. O pipeline emite logs e métricas." width="100%"></p>
+
+## Benchmark de 2025
+
+A [validação anual](docs/pt-BR/annual-benchmark.md#homologação-da-candidata-sequencial)
+processou **7.001.619 registros** de 12 arquivos do BTS em **7 min 01 s**,
+ante 2 h 32 min 16 s na mesma máquina. Os hashes dos 27 Parquets Silver e
+Gold e os 6.965 resultados analíticos coincidiram. A carga sequencial atingiu
+523 MiB de memória residente. Auditoria e consultas foram medidas separadamente.
 
 ## Resultados de julho a setembro de 2026
 
@@ -27,14 +35,6 @@ Um atraso de **15 minutos** já entra no indicador. Um voo desviado pode
 ter um horário de partida válido, mas não entra no cálculo de atraso na
 chegada. A [validação trimestral](docs/pt-BR/multi-month-validation.md)
 apresenta os CSVs de origem, os cálculos mensais e as verificações de qualidade.
-
-## Benchmark de 2025
-
-A [validação anual](docs/pt-BR/annual-benchmark.md#homologação-da-candidata-sequencial)
-processou **7.001.619 registros** de 12 arquivos do BTS em **7 min 01 s**,
-ante 2 h 32 min 16 s na mesma máquina. Os hashes dos 27 Parquets Silver e
-Gold e os 6.965 resultados analíticos coincidiram. A carga sequencial atingiu
-523 MiB de memória residente. Auditoria e consultas foram medidas separadamente.
 
 ## Início rápido
 

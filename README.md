@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/banner.svg" alt="AeroFlow Intelligence · US flight analytics · July to September 2026 · 1,810,625 records, 12 airlines and 6,263 routes" width="100%"></p>
+<p align="center"><img src="docs/assets/banner.svg" alt="AeroFlow Intelligence · 2025 BTS benchmark with 7,001,619 flight records, 14 airlines and 6,938 directed routes. Sequential build in 7 min 01 s." width="100%"></p>
 
 <p align="center">
   <img src="docs/assets/stack.svg" alt="Python 3.14 · FastAPI · DuckDB · SQLite · Apache Parquet" width="585">
@@ -12,7 +12,15 @@ processes historical CSVs from the US [Bureau of Transportation Statistics (BTS)
 and calculates delay, cancellation and diversion rates. Trace each record
 back to its source row and check which observations went into each measure.
 
-<p align="center"><img src="docs/assets/flow.svg" alt="BTS CSV through Bronze, Silver and Gold to DuckDB and JSON. Gold also compares original fields. Silver isolates rejected records." width="100%"></p>
+<p align="center"><img src="docs/assets/flow.svg" alt="CLI, REST API and Python share one local pipeline. Bronze preserves the BTS CSV. Silver validates rows and separates quarantine. Gold compares original fields and stores facts and lineage. DuckDB produces JSON reports. SQLite tracks runs and the pipeline emits logs and metrics." width="100%"></p>
+
+## 2025 performance benchmark
+
+The [annual validation](docs/en/annual-benchmark.md#sequential-candidate-validation)
+processed **7,001,619 records** from 12 BTS files in **7 min 01 s**, down
+from 2 h 32 min 16 s on the same machine. All 27 Silver and Gold Parquet
+checksums and 6,965 analytical results matched. The sequential build used
+523 MiB of peak resident memory. The audit and queries were timed separately.
 
 ## July–September 2026 results
 
@@ -27,14 +35,6 @@ A delay of **15 minutes** counts toward the rate. A diverted flight can
 have a valid departure time but falls outside the arrival delay calculation.
 The [quarterly validation](docs/en/multi-month-validation.md) includes the
 source CSVs, monthly calculations and quality checks.
-
-## 2025 performance benchmark
-
-The [annual validation](docs/en/annual-benchmark.md#sequential-candidate-validation)
-processed **7,001,619 records** from 12 BTS files in **7 min 01 s**, down
-from 2 h 32 min 16 s on the same machine. All 27 Silver and Gold Parquet
-checksums and 6,965 analytical results matched. The sequential build used
-523 MiB of peak resident memory. The audit and queries were timed separately.
 
 ## Quick start
 

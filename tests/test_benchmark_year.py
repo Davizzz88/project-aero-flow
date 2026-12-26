@@ -1,6 +1,8 @@
 import csv
 import json
 import sqlite3
+import subprocess
+import sys
 from calendar import monthrange
 from contextlib import closing
 from pathlib import Path
@@ -8,9 +10,12 @@ from pathlib import Path
 import pytest
 
 from aeroflow.gold import dedup, prepare
+from aeroflow.infrastructure.locking import LockBusy, file_lock
 from aeroflow.infrastructure.observability import listen
 from aeroflow.pipeline import run_pipeline_many
 from aeroflow.validation.profile import FLIGHT_COLUMNS
+from scripts import benchmark_parallel_silver as parallel
+from scripts import benchmark_silver_scale as scale
 from scripts import benchmark_silver_year as integrated
 from scripts.benchmark_year import STEM, benchmark, inputs_for_year
 from scripts.compare_gold_years import compare
@@ -46,6 +51,114 @@ def make_year(directory: Path, *, omit_leap_day: bool = False) -> None:
                         "ArrDelay": "14",
                     }
                 )
+
+
+def test_parallel_selection_respects_measured_peak_reservation_and_tolerance():
+    timings = {1: 20.0, 2: 10.5, 3: 10.0, 4: 7.0}
+    peaks = {n: n * 250.0 * 2**20 for n in timings}
+    assert parallel.select_workers(timings, peaks) == ([1, 2, 3], 2)
+    peaks[2] = (parallel.BUDGET_MIB + 1.0) * 2**20
+    assert parallel.select_workers(timings, peaks) == ([1, 3], 3)
+    with pytest.raises(ValueError, match="planning budget"):
+        parallel.select_workers({4: 5.0}, peaks)
+
+
+def test_parallel_year_and_scale_preserve_reference(tmp_path):
+    make_year(tmp_path)
+    reference, candidate = tmp_path / "reference", tmp_path / "candidate"
+    benchmark(tmp_path, reference, 2024, 1)
+    parallel.annual(tmp_path, candidate, 2024, 1, 1, integrated.Limits())
+    report = compare_years(reference, candidate)
+    assert report["silver"]["matching_parquets"] == 24
+    assert report["counts"]["retained"] == 366
+    assert len(report["parallel"]["worker_seconds"]) == 12
+    for run in ("fresh", "replay"):
+        metrics = report["parallel"][run]
+        assert set(metrics) == {"bronze", "silver", "gold"}
+        for stage in metrics.values():
+            assert stage["samples"] >= 2
+            assert stage["peak_bytes"] >= stage["peak_parent_bytes"] > 0
+    assert report["parallel"]["replay"]["silver"]["children_at_peak"] == 0
+    result = scale.run_one(reference, tmp_path, 36, integrated.Limits(rows=25))
+    assert result["build"]["spill_reason"] == "rows"
+    assert result["build"]["spill_bytes"] > 0
+    assert result["build"]["counts"]["candidate_key_repeated_rows"] == 2
+    with pytest.raises(ValueError, match="Insufficient"):
+        scale.fixture(reference, tmp_path / "too-large.csv", 370)
+    with closing(sqlite3.connect(candidate / "catalog.sqlite3")) as db:
+        db.execute("UPDATE executions SET status='failed'")
+        db.commit()
+    with pytest.raises(ValueError, match="Annual execution"):
+        verify_layers(candidate, grouped=True)
+
+
+def test_parallel_partial_publication_resumes_and_excludes_other_coordinators(
+    tmp_path, monkeypatch
+):
+    make_year(tmp_path)
+    root = tmp_path / "trial"
+    sources = inputs_for_year(tmp_path, 2024)[:2]
+    builds = []
+
+    def run():
+        return parallel.run_pipeline(sources, root, 2, integrated.Limits(), builds, {})
+
+    def fail_second(source, destination):
+        if builds:
+            raise OSError("publication interrupted")
+        parallel_publish(source, destination)
+
+    parallel_publish = parallel.publish_directory
+    with monkeypatch.context() as patch:
+        patch.setattr(parallel, "publish_directory", fail_second)
+        with pytest.raises(OSError, match="publication interrupted"):
+            run()
+    assert len(builds) == 1
+    with closing(sqlite3.connect(root / "catalog.sqlite3")) as db:
+        assert db.execute("SELECT count(*) FROM batches").fetchone() == (0,)
+    with file_lock(root / ".parallel-coordinator.lock"), pytest.raises(LockBusy):
+        run()
+    builds.clear()
+    batch = run()
+    assert [b["worker_reused"] for b in builds] == [True]
+    builds.clear()
+    assert run() == batch
+    assert not builds
+    with closing(sqlite3.connect(root / "catalog.sqlite3")) as db:
+        assert db.execute("SELECT count(*) FROM files").fetchone() == (2,)
+        assert db.execute("SELECT count(*) FROM batches").fetchone() == (1,)
+        assert db.execute(
+            "SELECT status FROM executions ORDER BY rowid"
+        ).fetchall() == [("failed",), ("succeeded",), ("succeeded",)]
+
+
+def test_parallel_crash_before_catalog_commit_recovers_published_batch(tmp_path):
+    make_year(tmp_path)
+    root = tmp_path / "crash"
+    crash = """
+import os, sys
+from pathlib import Path
+from scripts import benchmark_parallel_silver as p
+
+sources = p.benchmark_year.inputs_for_year(Path(sys.argv[1]), 2024)[:2]
+p.Catalog.register_batch = lambda *args, **kwargs: os._exit(9)
+p.run_pipeline(sources, Path(sys.argv[2]), 2, p.Limits(), [], {})
+"""
+    child = subprocess.run(
+        [sys.executable, "-c", crash, tmp_path, root], check=False, timeout=90
+    )
+    assert child.returncode == 9
+    builds = []
+    parallel.run_pipeline(
+        inputs_for_year(tmp_path, 2024)[:2], root, 2, integrated.Limits(), builds, {}
+    )
+    assert not builds
+    with closing(sqlite3.connect(root / "catalog.sqlite3")) as db:
+        assert db.execute(
+            "SELECT status FROM executions ORDER BY rowid"
+        ).fetchall() == [("interrupted",), ("succeeded",)]
+        assert db.execute("SELECT count(*) FROM batches").fetchone() == (1,)
+        assert db.execute("SELECT sum(reused) FROM execution_stages").fetchone() == (5,)
 
 
 def test_annual_run_and_replay_preserve_batch(tmp_path):

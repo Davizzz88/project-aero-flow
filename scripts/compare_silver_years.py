@@ -18,7 +18,7 @@ def readonly(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
 
 
-def verify_layers(root: Path) -> list[dict[str, Any]]:
+def verify_layers(root: Path, *, grouped: bool = False) -> list[dict[str, Any]]:
     fresh, replay = read(root, "fresh"), read(root, "replay")
     batch_id = fresh["execution"]["batch_id"]
     if not DIGEST.fullmatch(batch_id):
@@ -35,9 +35,27 @@ def verify_layers(root: Path) -> list[dict[str, Any]]:
         closing(readonly(root / "silver" / "ingestion_runs.sqlite3")) as journal,
     ):
         catalog.row_factory = sqlite3.Row
+        if (
+            {row[0] for row in catalog.execute("SELECT file_id FROM files")}
+            != set(expected)
+            or [
+                tuple(row)
+                for row in catalog.execute("SELECT batch_id, gold_version FROM batches")
+            ]
+            != [(batch_id, CURRENT_GOLD_VERSION)]
+            or catalog.execute("PRAGMA foreign_key_check").fetchone()
+            or catalog.execute("PRAGMA quick_check").fetchone()[0] != "ok"
+        ):
+            raise ValueError("Catalog and annual batch differ")
         for run in (fresh, replay):
-            verify_execution(run, batch_id, run is replay)
+            verify_execution(run, batch_id, run is replay, grouped=grouped)
             execution = run["execution"]
+            saved = catalog.execute(
+                "SELECT status, batch_id, total_sources FROM executions WHERE execution_id=?",
+                (execution["execution_id"],),
+            ).fetchone()
+            if not saved or tuple(saved) != ("succeeded", batch_id, 12):
+                raise ValueError("Annual execution missing from catalog")
             stages = [
                 dict(row)
                 for row in catalog.execute(
@@ -47,7 +65,11 @@ def verify_layers(root: Path) -> list[dict[str, Any]]:
             ]
             if stages != execution["stages"]:
                 raise ValueError("Catalog and saved execution differ")
-            for pos, stage in enumerate(stages[1::2]):
+            bronze = [s["file_id"] for s in stages if s["stage"] == "bronze"]
+            silver = [s for s in stages if s["stage"] == "silver"]
+            if bronze != [s["file_id"] for s in silver]:
+                raise ValueError("Bronze and Silver source order differs")
+            for pos, stage in enumerate(silver):
                 digest = stage["file_id"]
                 if digest not in expected or not DIGEST.fullmatch(digest):
                     raise ValueError("Silver source absent from Gold")
@@ -79,7 +101,8 @@ def verify_layers(root: Path) -> list[dict[str, Any]]:
 
 def compare_years(reference: Path, candidate: Path) -> dict[str, Any]:
     experiment = read(candidate, "silver-experiment")
-    actual = verify_layers(candidate)
+    grouped = "workers" in experiment
+    actual = verify_layers(candidate, grouped=grouped)
     if verify_layers(reference) != actual:
         raise ValueError("Silver manifests differ")
     builds = experiment["builds"]
@@ -93,7 +116,7 @@ def compare_years(reference: Path, candidate: Path) -> dict[str, Any]:
         )
     ):
         raise ValueError("Integrated writer report differs from Silver")
-    report = compare(reference, candidate)
+    report = compare(reference, candidate, grouped_candidate=grouped)
     report["silver"] = {
         "matching_manifests": len(actual),
         "matching_parquets": sum(len(m["artifacts_sha256"]) for m in actual),
@@ -111,6 +134,28 @@ def compare_years(reference: Path, candidate: Path) -> dict[str, Any]:
             for s in fresh["execution"]["stages"]
             if s["stage"] == "silver"
         ]
+    if grouped:
+        workers = experiment["workers"]
+        if len({b["pid"] for b in builds}) != workers or any(
+            b["worker_reused"] for b in builds
+        ):
+            raise ValueError("Expected all workers and fresh monthly builds")
+        memory = read(candidate, "memory-fresh")
+        report["parallel"] = {
+            "workers": workers,
+            "fresh": memory,
+            "replay": read(candidate, "memory-replay"),
+            "worker_seconds": [b["wall_seconds"] for b in builds],
+            "worker_cpu_seconds": sum(b["cpu_seconds"] for b in builds),
+            "peak_sampled_bytes": max(v["peak_bytes"] for v in memory.values()),
+        }
+        # Process counters gathered by benchmark_year only cover the coordinator.
+        details = report["candidate"]
+        for key in ("cpu_seconds", "read_bytes", "write_bytes", "peak_rss_bytes"):
+            details["coordinator_" + key] = details.pop(key)
+        details["coordinator_silver_seconds"] = details.pop("monthly_silver_seconds")
+        stages = details["stage_seconds"]
+        stages["coordinator_silver"] = stages.pop("silver")
     return report
 
 

@@ -21,20 +21,27 @@ def read(root: Path, name: str) -> dict[str, Any]:
     return result
 
 
-def verify_execution(run: dict[str, Any], batch_id: str, reused: bool) -> None:
+def verify_execution(
+    run: dict[str, Any], batch_id: str, reused: bool, *, grouped: bool = False
+) -> None:
     execution = run["execution"]
     stages = execution["stages"]
+    expected = (
+        ["bronze"] * 12 + ["silver"] * 12 if grouped else ["bronze", "silver"] * 12
+    )
     if (
         execution["batch_id"] != batch_id
         or execution["status"] != "succeeded"
-        or [s["stage"] for s in stages] != ["bronze", "silver"] * 12 + ["gold"]
+        or [s["stage"] for s in stages] != expected + ["gold"]
         or any(s["status"] != "succeeded" or s["reused"] != reused for s in stages)
         or execution["summary"]["reused_stages"] != (25 if reused else 0)
     ):
         raise ValueError("Expected a fresh annual build followed by complete reuse")
 
 
-def compare(reference: Path, candidate: Path) -> dict[str, Any]:
+def compare(
+    reference: Path, candidate: Path, *, grouped_candidate: bool = False
+) -> dict[str, Any]:
     if reference.samefile(candidate):
         raise ValueError("Use two independent annual roots")
     environments = [read(root, "environment") for root in (reference, candidate)]
@@ -59,8 +66,9 @@ def compare(reference: Path, candidate: Path) -> dict[str, Any]:
         ("candidate", candidate, experiment),
     ):
         replay = read(root, "replay")
-        verify_execution(fresh, batch_id, False)
-        verify_execution(replay, batch_id, True)
+        grouped = grouped_candidate and label == "candidate"
+        verify_execution(fresh, batch_id, False, grouped=grouped)
+        verify_execution(replay, batch_id, True, grouped=grouped)
         batch = root / "gold" / f"{batch_id}-v{CURRENT_GOLD_VERSION}"
         batches.append(batch)
         manifest = verify_gold(batch, batch_id)

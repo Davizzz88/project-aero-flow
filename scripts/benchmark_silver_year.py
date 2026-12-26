@@ -7,6 +7,7 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 from unittest.mock import patch
 
 import psutil
@@ -44,6 +45,8 @@ class BatchIndex:
         self.index: RowIndex = SetIndex()
         self.spill_reason = "none"
         self.peak_rss = 0
+        self.spill_rows = 0
+        self.spill_seconds = 0.0
 
     def select(self, rows: int, size: int) -> RowIndex:
         rss = self.process.memory_info().rss
@@ -57,6 +60,7 @@ class BatchIndex:
         else:
             return self.index
 
+        started = perf_counter()
         db = self.stack.enter_context(closing(sqlite3.connect(self.path)))
         disk = SQLiteIndex(db, "default")
         db.executemany("INSERT INTO seen VALUES (?)", ((v,) for v in self.index.seen))
@@ -65,6 +69,8 @@ class BatchIndex:
             ((v,) for v in self.index.candidates),
         )
         self.index = disk
+        self.spill_rows = rows
+        self.spill_seconds = perf_counter() - started
         event(
             "silver.index_spill",
             reason=self.spill_reason,
@@ -101,6 +107,9 @@ def experiment(root: Path, limits: Limits) -> Iterator[list[dict[str, object]]]:
                     progress=checkpoint,
                 )
                 rss = max(index.peak_rss, index.process.memory_info().rss)
+                spill_bytes = (
+                    index.path.stat().st_size if index.spill_reason != "none" else 0
+                )
             if index.spill_reason != "none":
                 index.path.unlink()
             if counts["input"] != counts["silver"] + counts["quarantine"]:
@@ -128,6 +137,9 @@ def experiment(root: Path, limits: Limits) -> Iterator[list[dict[str, object]]]:
                     "source_sha256": digest,
                     "counts": counts,
                     "spill_reason": index.spill_reason,
+                    "spill_rows": index.spill_rows,
+                    "spill_seconds": index.spill_seconds,
+                    "spill_bytes": spill_bytes,
                     "sampled_rss_bytes": rss,
                 }
             )

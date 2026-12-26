@@ -2,8 +2,8 @@
 
 # Decisões de arquitetura
 
-Estas cinco decisões descrevem o funcionamento atual do pipeline local.
-Cada registro aponta para a implementação e para um teste que demonstra o comportamento.
+As decisões 01 a 05 descrevem o pipeline local atual. A
+[decisão 06](#06--deduplicação-da-gold) orienta o próximo experimento de desempenho.
 
 [Pipeline](pipeline.md) · [CLI](cli.md) · [API REST](api.md) · [Contrato de Gold](gold-contract.md) · [Validação trimestral](multi-month-validation.md) · [CI](ci.md) · [Observabilidade](observability.md)
 
@@ -124,3 +124,64 @@ do CSV ou um cabeçalho inválido ainda podem interromper o lote inteiro.
 linhas. Silver aceita quatro, incluindo uma repetição exata, e envia uma para
 a quarentena com vários erros. Contar cada motivo como uma linha rejeitada
 superestimaria a perda.
+
+## 06 · Deduplicação da Gold
+
+**Decisão experimental.** Testar primeiro a cobertura temporal (6) e usar o
+índice compacto com confirmação exata (3) quando houver possibilidade de
+cópias. Manter o particionamento mensal (7) como investigação separada.
+A [implementação atual](../../src/aeroflow/gold/prepare.py) continua usando
+SQLite com a chave `(hash, raw)` em cada lote novo.
+
+No [benchmark anual](annual-benchmark.md#como-interpretar-os-experimentos),
+a Gold consumiu 91,69% do tempo inicial. Ela indexou 7.001.619 linhas e não
+excluiu nenhuma. Os 12 arquivos de 2025 permitem evitar esse trabalho porque
+suas datas são disjuntas e a Silver não indicou duplicatas internas.
+
+### Escolha por lote
+
+Manter a escolha dentro de `prepare_gold`, depois de verificar as fontes,
+consolidar seleções repetidas e verificar se já existe um lote reutilizável.
+CLI, API e Python continuam chamando o mesmo pipeline. Nenhum parâmetro ou
+passo manual adicional é necessário.
+
+| Condição | Comportamento a testar |
+| --- | --- |
+| Já existe um lote válido com a mesma identidade | Reutilizar o lote verificado. |
+| Datas disjuntas entre fontes, sem alertas internos no manifesto e nas linhas da Silver | Cada linha aceita mantém o próprio arquivo e posição. Dispensar o índice. |
+| Data compartilhada, alerta interno ou evidência insuficiente em entradas válidas | Comparar o lote inteiro pelo índice compacto. Manter o arquivo auxiliar apenas durante a execução. |
+| Falha de integridade, procedência, esquema ou leitura | Interromper o processamento e descartar os temporários antes de publicar. |
+
+Uma cópia exata precisa ter a mesma data. Datas iguais só indicam que a
+comparação pode ser necessária. O hash localiza candidatos e a igualdade de
+todos os valores originais alinhados pelo cabeçalho confirma a cópia. A menor
+dupla de hash da fonte e posição continua definindo a ocorrência mantida.
+Ambos os caminhos preservam a quarentena e as verificações de Bronze e Silver
+antes e depois da leitura, conforme o [contrato Gold v2](gold-contract.md).
+
+### Por que separar as partições
+
+O protótipo incremental reaproveitou meses por referências em memória. A
+Gold v2 verifica e [publica o diretório](../../src/aeroflow/infrastructure/runs.py)
+com um manifesto e três Parquets. A [leitura da linhagem](../../src/aeroflow/gold/lineage.py)
+e o [relatório de qualidade](../../src/aeroflow/gold/quality.py) abrem arquivos
+específicos. Consolidar os meses nesses arquivos acrescenta uma reescrita
+ainda sem medição. Publicar referências exigiria definir um manifesto
+versionado, atualizar os leitores e preservar partições usadas por lotes antigos.
+Reavaliar essa escolha quando houver medições de atualizações frequentes
+incluindo publicação, recuperação após falha e leitura de lotes anteriores.
+
+### Critérios para adoção
+
+1. Comparar no mesmo hardware o SQLite atual, a cobertura com SQLite atual
+   e a cobertura com índice compacto. Alternar a ordem e usar entradas
+   idênticas. Medir tempo, pico de memória e espaço temporário total.
+2. Exigir equivalência de fatos, linhagem, quarentena, contagens por fonte e
+   indicadores. Incluir colunas reordenadas, chaves candidatas repetidas,
+   duplicatas internas e entre fontes, datas comuns sem cópias, fontes com
+   vários meses, linhas em quarentena e candidatos distintos com o mesmo
+   hash simulado. Testar interrupções antes da publicação.
+3. Repetir o ano em uma raiz nova para medir o pipeline completo. Medir a
+   reutilização separadamente. Se o índice compacto não trouxer ganho
+   reproduzível nos casos com sobreposição, manter o SQLite atual nesse caminho.
+   Qualquer divergência de conteúdo ou linhagem impede a adoção.

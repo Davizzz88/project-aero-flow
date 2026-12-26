@@ -11,9 +11,30 @@ A [Gold](../../src/aeroflow/gold/prepare.py) concentrou **91,69%** do tempo
 inicial. Das 35.573 amostras do pipeline, 32.125 apontaram para a chamada
 `seen.execute` em `_lineage_record` (**90,31% das amostras**). O banco temporário
 atingiu **11,45 GB** antes de ser removido. A [investigação da Gold](#investigação-da-gold)
-detalha o custo observado e as três alternativas a avaliar. O
+detalha o custo observado e as três alternativas testadas. O
 [benchmark isolado](#benchmark-isolado-da-deduplicação) mede o custo adicional
 da deduplicação. O comando `aeroflow benchmark` mede consultas em um lote pronto.
+
+## Como interpretar os experimentos
+
+**A próxima comparação deve combinar cobertura temporal e índice compacto.**
+A primeira técnica pode dispensar a comparação de linhas no lote de 2025.
+A segunda reduz o custo nos casos em que a comparação continua necessária.
+A [decisão de arquitetura](architecture-decisions.md#06--deduplicação-da-gold)
+explica como testar essa combinação preservando o contrato atual.
+
+| Pergunta | Evidência | Limite |
+| --- | --- | --- |
+| [Podemos dispensar o índice?](#alternativa-6--cobertura-temporal) | Sim nos três cenários com datas disjuntas. A redução do tempo mediano variou de 86,6% a 92,4%. | Nos oito cenários com cópias, o teste voltou ao SQLite atual. |
+| [E quando precisamos comparar linhas?](#alternativa-3--índice-compacto-com-confirmação-exata) | O índice compacto reduziu o tempo mediano entre 29,0% e 54,9% nos oito cenários com cópias. | O arquivo auxiliar exige espaço e releituras. As amostras com cópias chegaram a 100 mil entradas. |
+| [Podemos reaproveitar meses?](#alternativa-7--gold-incremental) | Adicionar dezembro reduziu o tempo mediano de 16,905 s para 1,403 s ao reaproveitar 11 partições. | A reconstrução de referência também usou partições. A medição exclui a publicação da Gold v2. |
+
+As faixas comparam as medianas de três pares por cenário, cada uma com a sua
+referência SQLite. Os dois experimentos de deduplicação usaram os mesmos CSVs
+em rodadas distintas. Cada lote segue apenas um dos caminhos propostos.
+Os ganhos não se somam e não permitem prever a duração do pipeline completo.
+O lote anual não contém cópias e, sozinho, não exercita o índice compacto
+na combinação proposta.
 
 ## O que a medição abrange
 

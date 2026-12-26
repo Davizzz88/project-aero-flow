@@ -2,8 +2,8 @@
 
 # Architecture decisions
 
-These five decisions describe the current local pipeline. Each record links
-to the implementation and a test that exercises the behavior.
+Decisions 01 through 05 describe the current local pipeline.
+[Decision 06](#06--gold-deduplication) guides the next performance experiment.
 
 [Pipeline](pipeline.md) · [CLI](cli.md) · [REST API](api.md) · [Gold contract](gold-contract.md) · [Quarterly validation](multi-month-validation.md) · [CI](ci.md) · [Observability](observability.md)
 
@@ -110,3 +110,64 @@ invalid header can still stop the entire batch.
 **Check.** [The reconciliation test](../../tests/test_silver.py) reads five rows.
 Silver accepts four, including one exact repeat, and quarantines one with
 several errors. Counting reasons as rejected rows would overstate the loss.
+
+## 06 · Gold deduplication
+
+**Experimental decision.** Check date coverage (6) first and use the compact
+index with exact confirmation (3) whenever copies are possible. Keep monthly
+partitioning (7) as a separate investigation. The
+[current implementation](../../src/aeroflow/gold/prepare.py) still uses
+SQLite with a `(hash, raw)` key for every new batch.
+
+In the [annual benchmark](annual-benchmark.md#interpreting-the-experiments),
+Gold accounted for 91.69% of initial runtime. It indexed 7,001,619 rows and
+excluded none. The 12 files from 2025 qualify for skipping this work because
+their dates are disjoint and Silver flagged no internal duplicates.
+
+### Choosing a path per batch
+
+Keep the choice inside `prepare_gold`, after verifying sources, consolidating
+repeated selections and checking for a reusable batch. CLI, API and Python
+continue to call the same pipeline. No additional parameter or manual step
+is required.
+
+| Condition | Behavior to test |
+| --- | --- |
+| A valid batch with the same identity already exists | Reuse the verified batch. |
+| Disjoint dates across sources and no internal flags in Silver manifests or rows | Each accepted row retains its own source and position. Skip the index. |
+| Shared date, internal flag or insufficient evidence in valid inputs | Compare the entire batch using the compact index. Keep its auxiliary file only for the duration of the run. |
+| Integrity, provenance, schema or read failure | Stop processing and discard temporary files before publication. |
+
+Exact copies must share a date. A shared date only signals that comparison
+may be necessary. The hash locates candidates and equality across all original
+values aligned by header confirms a copy. The lowest source hash and then
+row position still determine the retained occurrence. Both paths preserve
+quarantine and the Bronze and Silver checks before and after reading, as
+specified by the [Gold v2 contract](gold-contract.md).
+
+### Why evaluate partitions separately
+
+The incremental prototype reused months through in-memory references.
+Gold v2 verifies and [publishes a directory](../../src/aeroflow/infrastructure/runs.py)
+with a manifest and three Parquet files. The [lineage reader](../../src/aeroflow/gold/lineage.py)
+and [quality report](../../src/aeroflow/gold/quality.py) open specific files.
+Consolidating months into those files adds a rewrite whose cost remains
+unmeasured. Publishing references would require a versioned manifest,
+updated readers and retention of partitions used by older batches. Revisit
+this choice after measuring frequent updates including publication, failure
+recovery and reads of earlier batches.
+
+### Adoption criteria
+
+1. Compare current SQLite, coverage with current SQLite and coverage with the
+   compact index on the same hardware. Alternate order and use identical
+   inputs. Measure elapsed time, peak memory and total temporary storage.
+2. Require equivalent facts, lineage, quarantine, per-source counts and
+   metrics. Include reordered columns, repeated candidate keys, internal
+   and cross-source duplicates, shared dates without copies, sources spanning
+   multiple months, quarantined rows and distinct candidates with the same
+   simulated hash. Test interruptions before publication.
+3. Repeat the year in a fresh root to time the complete pipeline. Measure
+   reuse separately. If the compact index yields no reproducible benefit
+   on overlapping inputs, keep current SQLite for that path. Any difference
+   in content or lineage blocks adoption.

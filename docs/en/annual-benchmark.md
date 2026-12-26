@@ -10,9 +10,30 @@ reused all 25 stages in **19.21 s**. Both runs produced the same Gold batch ID.
 initial wall time. Of the 35,573 pipeline samples, 32,125 pointed to
 `seen.execute` in `_lineage_record` (**90.31% of samples**). The temporary database
 reached **11.45 GB** before cleanup. The [Gold investigation](#gold-investigation)
-details the observed cost and the three alternatives to evaluate. The
+details the observed cost and the three alternatives tested. The
 [isolated benchmark](#isolated-deduplication-benchmark) measures the additional
 cost of deduplication. The `aeroflow benchmark` command times queries on an existing batch.
+
+## Interpreting the experiments
+
+**The next comparison should combine date coverage and the compact index.**
+The first technique can skip row comparisons for the 2025 batch. The second
+reduces the cost when comparisons remain necessary. The
+[architecture decision](architecture-decisions.md#06--gold-deduplication)
+explains how to test the combination while preserving the current contract.
+
+| Question | Evidence | Limit |
+| --- | --- | --- |
+| [Can we skip the index?](#option-6--date-coverage) | Yes in all three scenarios with disjoint dates. Median time fell by 86.6% to 92.4%. | All eight scenarios with copies fell back to the current SQLite implementation. |
+| [What if we need to compare rows?](#option-3--compact-index-with-exact-confirmation) | The compact index reduced median time by 29.0% to 54.9% across the eight scenarios with copies. | The auxiliary file requires space and rereads. Samples with copies reached 100,000 inputs. |
+| [Can we reuse months?](#option-7--incremental-gold) | Adding December took 1.403 s at the median, down from 16.905 s with a full rebuild, by reusing 11 partitions. | The reference rebuild also used partitions. Timing excludes Gold v2 publication. |
+
+The ranges compare medians across three pairs per scenario against each
+experiment's own SQLite reference. Both deduplication experiments used the
+same CSVs in separate runs. Each batch takes only one of the proposed paths.
+The gains cannot be added or used to predict full pipeline runtime.
+The annual batch contains no copies and cannot exercise the compact index
+on its own under the proposed combination.
 
 ## What the measurements cover
 

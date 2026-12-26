@@ -20,6 +20,7 @@ import psutil
 from aeroflow.contract_versions import CURRENT_SILVER_VERSION
 from aeroflow.ingestion.bronze import verify_bronze
 from aeroflow.validation.silver import verify_silver
+from aeroflow.validation.silver_index import SetIndex, SQLiteIndex
 from scripts.benchmark_silver import Keys, load_keys
 from scripts.benchmark_year import save
 
@@ -29,49 +30,16 @@ RECORD = Struct("<32s64s??")
 MODES = ("default", "cache32", "cache128", "sets")
 
 
-class SQLiteIndex:
-    def __init__(self, db: sqlite3.Connection, mode: str):
-        self.db = db
-        if mode in ("cache32", "cache128"):
-            db.execute(
-                "PRAGMA cache_size = -32768"
-                if mode == "cache32"
-                else "PRAGMA cache_size = -131072"
-            )
-        elif mode != "default":
-            raise ValueError("Invalid cache mode")
-        db.execute("CREATE TABLE seen (digest BLOB PRIMARY KEY)")
-        db.execute("CREATE TABLE candidate_keys (digest TEXT PRIMARY KEY)")
-
-    def check(self, digest: bytes, key: str | None) -> tuple[bool, bool | None]:
-        duplicate = (
-            self.db.execute("INSERT OR IGNORE INTO seen VALUES (?)", (digest,)).rowcount
-            == 0
+def configured_index(db: sqlite3.Connection, mode: str) -> SQLiteIndex:
+    if mode in ("cache32", "cache128"):
+        db.execute(
+            "PRAGMA cache_size = -32768"
+            if mode == "cache32"
+            else "PRAGMA cache_size = -131072"
         )
-        repeated = None
-        if key is not None:
-            repeated = (
-                self.db.execute(
-                    "INSERT OR IGNORE INTO candidate_keys VALUES (?)", (key,)
-                ).rowcount
-                == 0
-            )
-        return duplicate, repeated
-
-
-class SetIndex:
-    def __init__(self) -> None:
-        self.seen: set[bytes] = set()
-        self.candidates: set[str] = set()
-
-    def check(self, digest: bytes, key: str | None) -> tuple[bool, bool | None]:
-        duplicate = digest in self.seen
-        self.seen.add(digest)
-        repeated = None
-        if key is not None:
-            repeated = key in self.candidates
-            self.candidates.add(key)
-        return duplicate, repeated
+    elif mode != "default":
+        raise ValueError("Invalid cache mode")
+    return SQLiteIndex(db)
 
 
 def replay(path: Path) -> Iterator[Keys]:
@@ -101,7 +69,7 @@ def trial(path: Path, mode: str, count: int) -> dict[str, Any]:
             else closing(sqlite3.connect(Path(work) / "duplicates.sqlite3"))
         ) as db,
     ):
-        index = SetIndex() if db is None else SQLiteIndex(db, mode)
+        index = SetIndex() if db is None else configured_index(db, mode)
         before = proc.io_counters()
         cpu = process_time()
         start = perf_counter()

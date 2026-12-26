@@ -3,11 +3,14 @@ import json
 import sqlite3
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pyarrow.parquet as pq
 import pytest
 
+from aeroflow.infrastructure.observability import listen
 from aeroflow.ingestion.local import ingest_local
+from aeroflow.validation import silver_index
 from aeroflow.validation.flag_checks import assess_operation_flags
 from aeroflow.validation.profile import FLIGHT_COLUMNS
 from aeroflow.validation.silver import build_silver
@@ -480,3 +483,51 @@ def test_profile_and_silver_agree_on_exact_flag_values():
         assert has_flag_issue == (
             assessed.iloc[position]["cancelled_flag_issue"] != "none"
         )
+
+
+def test_default_writer_spills_only_at_a_block_boundary_and_keeps_both_keys(
+    tmp_path, monkeypatch
+):
+    source = bronze_csv(
+        tmp_path, [row(), row(Tail_Number="OTHER"), row(), row(ArrDelay="bad")]
+    )
+    readings = iter([100, 512])
+
+    class Process:
+        def memory_info(self):
+            return SimpleNamespace(rss=next(readings) * 1024**2)
+
+    events = []
+    with monkeypatch.context() as patch:
+        patch.setattr(silver_index.psutil, "Process", Process)
+        with listen(lambda name, fields: events.append((name, fields))):
+            batch = build_silver(source, tmp_path / "silver", batch_size=2)
+    (spill,) = [fields for name, fields in events if name == "silver.index_spill"]
+    assert (spill["reason"], spill["processed_rows"]) == ("rss", 2)
+    assert not (batch / "duplicates.sqlite3").exists()
+    accepted = pq.read_table(batch / "silver.parquet").to_pylist()
+    rejected = pq.read_table(batch / "quarantine.parquet").to_pylist()
+    assert [x["is_exact_duplicate"] for x in accepted] == [False, False, True]
+    assert [x["is_candidate_key_repeated"] for x in accepted + rejected] == [
+        False,
+        True,
+        True,
+        True,
+    ]
+    assert rejected[0]["reasons"] == ["ArrDelay:invalid_number"]
+
+
+def test_default_writer_keeps_small_indexes_in_memory(tmp_path, monkeypatch):
+    source = bronze_csv(tmp_path, [row(), row()])
+
+    def unexpected(*args):
+        pytest.fail("Small sources should not open an on-disk index")
+
+    monkeypatch.setattr(silver_index.SQLiteIndex, "__init__", unexpected)
+    monkeypatch.setattr(
+        silver_index.psutil.Process,
+        "memory_info",
+        lambda self: SimpleNamespace(rss=100),
+    )
+    batch = build_silver(source, tmp_path / "silver")
+    assert pq.read_table(batch / "silver.parquet").num_rows == 2

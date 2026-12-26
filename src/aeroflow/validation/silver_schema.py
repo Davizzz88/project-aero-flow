@@ -164,6 +164,13 @@ def validate_row(
         else:
             result[name] = number
 
+    reasons.extend(operation_issues(result))
+    return result, reasons
+
+
+def operation_issues(result: dict[str, Any]) -> list[str]:
+    """Apply the same cross-field rules to canonical and noncanonical input."""
+    reasons: list[str] = []
     if result.get("Cancelled") == 1 and result.get("Diverted") == 1:
         reasons.append("Cancelled_Diverted:requires_review")
 
@@ -173,7 +180,7 @@ def validate_row(
     if result.get("LateAircraftDelay") is not None and result["LateAircraftDelay"] < 0:
         reasons.append("LateAircraftDelay:negative")
 
-    return result, reasons
+    return reasons
 
 
 def quarantine_row(

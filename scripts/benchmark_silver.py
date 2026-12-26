@@ -23,11 +23,11 @@ import pyarrow.parquet as pq
 from aeroflow.contract_versions import CURRENT_SILVER_VERSION
 from aeroflow.ingestion.bronze import verify_bronze
 from aeroflow.validation.silver import (
-    _candidate_key,
     build_silver,
     read_flight_header,
     verify_silver,
 )
+from aeroflow.validation.silver_rows import candidate_key
 from aeroflow.validation.silver_schema import validate_row
 from scripts.benchmark_year import save
 
@@ -83,7 +83,7 @@ def load_keys(source: Path, batch: Path) -> tuple[list[Keys], dict[str, float]]:
                 mapped = perf_counter()
                 normalized, _ = validate_row(fields, i, digest)
                 validated = perf_counter()
-                candidate = _candidate_key(normalized)
+                candidate = candidate_key(normalized)
                 candidate_time += perf_counter() - validated
                 validation_time += validated - mapped
                 mapping_time += mapped - start

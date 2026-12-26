@@ -6,10 +6,10 @@ import multiprocessing
 import os
 import platform
 import sqlite3
-from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import closing, nullcontext
-from itertools import batched, islice
+from functools import partial
+from itertools import islice
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
@@ -18,15 +18,14 @@ from typing import Any, NamedTuple
 
 import psutil
 import pyarrow as pa
-import pyarrow.parquet as pq
 
 from aeroflow.contract_versions import CURRENT_SILVER_VERSION
 from aeroflow.infrastructure.checksum import calculate_sha256
 from aeroflow.ingestion.bronze import verify_bronze
 from aeroflow.ingestion.local import ingest_local
-from aeroflow.validation.silver import build_silver, read_flight_header, verify_silver
-from aeroflow.validation.silver_schema import QUARANTINE_SCHEMA, SILVER_SCHEMA
-from scripts.benchmark_silver_indexes import SetIndex, SQLiteIndex, peak_rss
+from aeroflow.validation.silver import build_silver, verify_silver, write_rows
+from aeroflow.validation.silver_index import SetIndex
+from scripts.benchmark_silver_indexes import configured_index, peak_rss
 from scripts.benchmark_year import save
 from scripts.silver_variants import transform
 
@@ -76,74 +75,6 @@ def reference(path: Path, root: Path, limit: int | None) -> Source:
     return Source(path, manifest["counts"], manifest["artifacts_sha256"])
 
 
-type RowIndex = SQLiteIndex | SetIndex
-
-
-def write_rows(
-    source: Path,
-    root: Path,
-    digest: str,
-    variant: Variant,
-    select_index: Callable[[int, int], RowIndex],
-    *,
-    batch_size: int = 10_000,
-    progress: Callable[[int, int], None] | None = None,
-) -> dict[str, int]:
-    """Shared experimental writer for isolated and integrated measurements."""
-    counts = dict.fromkeys(
-        (
-            "input",
-            "silver",
-            "quarantine",
-            "exact_duplicate_rows",
-            "candidate_key_eligible",
-            "candidate_key_repeated_rows",
-        ),
-        0,
-    )
-    with (
-        source.open(encoding="utf-8-sig", newline="") as stream,
-        pq.ParquetWriter(root / "silver.parquet", SILVER_SCHEMA) as accepted,
-        pq.ParquetWriter(root / "quarantine.parquet", QUARANTINE_SCHEMA) as rejected,
-    ):
-        reader = csv.reader(stream, strict=True)
-        header = read_flight_header(reader)
-        for block in batched(reader, batch_size):
-            index = select_index(counts["input"], len(block))
-            good: list[dict[str, Any]] = []
-            bad: list[dict[str, Any]] = []
-            for row_hash, key, record in transform(
-                header,
-                block,
-                counts["input"] + 1,
-                digest,
-                numeric=variant.numeric,
-                encoder=variant.encoder,
-            ):
-                duplicate, repeated = index.check(row_hash, key)
-                record.update(
-                    is_exact_duplicate=duplicate,
-                    candidate_flight_key=key,
-                    is_candidate_key_repeated=repeated,
-                )
-                (bad if "reasons" in record else good).append(record)
-                counts["exact_duplicate_rows"] += duplicate
-                counts["candidate_key_eligible"] += key is not None
-                counts["candidate_key_repeated_rows"] += bool(repeated)
-            counts["input"] += len(block)
-            counts["silver"] += len(good)
-            counts["quarantine"] += len(bad)
-            if good:
-                accepted.write_table(pa.Table.from_pylist(good, schema=SILVER_SCHEMA))
-            if bad:
-                rejected.write_table(
-                    pa.Table.from_pylist(bad, schema=QUARANTINE_SCHEMA)
-                )
-            if progress is not None:
-                progress(counts["input"], counts["quarantine"])
-    return counts
-
-
 def prototype(source: Source, root: Path, variant: Variant) -> None:
     digest = verify_bronze(source.path)
     with (
@@ -151,8 +82,16 @@ def prototype(source: Source, root: Path, variant: Variant) -> None:
         if variant.storage == "sets"
         else closing(sqlite3.connect(root / "duplicates.sqlite3"))
     ) as db:
-        index = SetIndex() if db is None else SQLiteIndex(db, variant.storage)
-        counts = write_rows(source.path, root, digest, variant, lambda *_: index)
+        index = SetIndex() if db is None else configured_index(db, variant.storage)
+        counts = write_rows(
+            source.path,
+            root,
+            digest,
+            lambda *_: index,
+            convert=partial(
+                transform, numeric=variant.numeric, encoder=variant.encoder
+            ),
+        )
     if verify_bronze(source.path) != digest or counts != source.counts:
         raise ValueError("Silver input or counts differ")
     hashes = {

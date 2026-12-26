@@ -12,11 +12,12 @@ from aeroflow.ingestion.local import ingest_local
 from aeroflow.validation import silver
 from aeroflow.validation.profile import FLIGHT_COLUMNS
 from aeroflow.validation.silver import build_silver
+from aeroflow.validation.silver_rows import minutes
 from scripts import benchmark_silver as bench
 from scripts import benchmark_silver_indexes as indexes
 from scripts import benchmark_silver_variants as variants
 from scripts import benchmark_silver_year as integrated
-from scripts.silver_variants import arrow_minutes, minutes, transform
+from scripts.silver_variants import arrow_minutes, transform
 
 
 @pytest.fixture
@@ -303,12 +304,13 @@ from pathlib import Path
 from scripts import benchmark_silver_year as candidate
 from aeroflow.validation.silver import build_silver
 source,root=Path(sys.argv[1]),Path(sys.argv[2])
-publish=candidate.publish_directory
+from aeroflow.validation import silver
+publish=silver.publish_directory
 def interrupt(stage,destination):
     if sys.argv[3]=="True":
         publish(stage,destination)
     os._exit(9)
-candidate.publish_directory=interrupt
+silver.publish_directory=interrupt
 with candidate.experiment(root,candidate.Limits()):
     build_silver(source,root/"silver")
 """
@@ -371,7 +373,7 @@ def test_invalid_memory_limits_are_rejected(limits):
 def test_integrated_rejects_changes_before_publish(sample, tmp_path, monkeypatch):
     source, _ = sample
     root = tmp_path / "changed"
-    writer = integrated.write_rows
+    writer = silver.write_rows
 
     def change_bronze(*args, **kwargs):
         counts = writer(*args, **kwargs)
@@ -379,7 +381,7 @@ def test_integrated_rejects_changes_before_publish(sample, tmp_path, monkeypatch
             stream.write(b"changed\n")
         return counts
 
-    monkeypatch.setattr(integrated, "write_rows", change_bronze)
+    monkeypatch.setattr(silver, "write_rows", change_bronze)
     with (
         integrated.experiment(root, integrated.Limits()) as builds,
         pytest.raises(ValueError, match="Bronze object changed"),

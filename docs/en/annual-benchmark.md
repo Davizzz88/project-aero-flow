@@ -275,20 +275,53 @@ uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch
 uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/coverage-2025-500k
 ```
 
-#### Alternative to evaluate
+#### Option 7 · Incremental Gold
 
-- **Option 7 · Incremental Gold.** January through November accounted for 6,419,315
-   rows and December added 582,304. Compare partition updates with a full
-   rebuild, including a late source with overlapping dates. A copy with a
-   lower file hash can change the retained source in the new batch. The
-   original batch must remain intact.
+The [experiment](../../scripts/benchmark_gold_incremental.py) compares two
+ways to build the same monthly Parquet files from verified sources. A full
+rebuild writes every month. An update creates a new selection referencing
+unchanged partitions and writes only months whose source sets changed.
+The 19.21 s annual replay measured a different case where the file selection
+stayed identical.
 
-This alternative awaits measurement. The 19.21 s replay used the same
-selection of 12 files. An incremental load changes the selection.
-The [Gold tests](../../tests/test_gold_prepare.py) cover disjoint dates with
-internal duplicates, reordered columns and a change in the retained copy.
-Each alternative must reproduce the facts, lineage, quarantine and
-per-source counts in the [Gold contract](gold-contract.md).
+| Scenario | Inputs rebuilt (full → incremental) | Full (s) | Incremental (s) | Reduction | New Parquet files (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Adding December | 7,001,619 → 582,304 | 16.905 | 1.403 | 91.7% | 1,275.56 → 106.66 |
+| Late January source (sample) | 13,000 → 2,000 | 0.413 | 0.168 | 59.4% | 2.52 → 0.28 |
+
+**December.** The January–November base contained 6,419,315 rows and took
+15.506 s to build once. The update reused all 11 partitions. Both methods use
+Arrow to build facts and lineage for a month with a single verified source,
+no internal copies and no quarantine. Each source must have accepted rows in
+exactly one calendar month, determined by `FlightDate`. The script rejects
+sources spanning multiple months.
+
+**Late source.** The initial sample contains 1,000 rows per month. Two January
+files share 500 rows with columns in reverse order. The file with the lower
+SHA-256 arrives last. Rebuilding January with Gold's exact deduplication
+changed the retained source of all 500 copies to the new file. Of 13,000 rows,
+12,500 were retained. The previous selection stayed intact. Months with
+internal copies or quarantine also use exact processing. The
+[tests](../../tests/test_benchmark_gold_incremental.py) cover these cases
+and unexpected changes to earlier files.
+
+**Measurement scope.** Times are medians of three pairs in alternating order.
+They include partition construction and hashing new Parquet files. Decimal
+MB count newly written files only. Initial verification, the base build and
+final checks fall outside the timer. We checked the first rebuild against
+reference Gold across every column of facts, lineage and quarantine, plus
+per-source counts. All subsequent runs matched its Parquet hashes. We also
+checked base hashes before and after. The selection lives in memory and
+the files are temporary. Timing excludes publishing production Gold, adapting
+queries or consolidating partitions into the three files of the current contract.
+
+Run from the repository root with the same `$batch` above and a fresh directory.
+The script keeps `environment.json`, `december.json` and `late.json`, including
+times and volumes per pair.
+
+```powershell
+uv run --locked python -m scripts.benchmark_gold_incremental --batch $batch --repeat 3 --sample-rows 1000 --output data/gold-incremental/bts-2025-01
+```
 
 ### Queries and coverage
 

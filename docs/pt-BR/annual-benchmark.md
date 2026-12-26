@@ -276,20 +276,53 @@ uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch
 uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/coverage-2025-500k
 ```
 
-#### Alternativa a avaliar
+#### Alternativa 7 · Gold incremental
 
-- **Alternativa 7 · Gold incremental.** Janeiro a novembro somaram 6.419.315 linhas e
-   dezembro acrescentou 582.304. Comparar a atualização de partições com a
-   reconstrução completa, incluindo uma fonte tardia que sobreponha datas.
-   Uma cópia com hash de arquivo menor pode mudar a origem mantida no novo
-   lote. O lote anterior deve continuar íntegro.
+O [experimento](../../scripts/benchmark_gold_incremental.py) compara duas
+formas de gerar os mesmos Parquets mensais a partir de fontes verificadas.
+A reconstrução gera todos os meses. A atualização cria uma nova seleção que
+referencia as partições anteriores inalteradas e grava apenas os meses cuja
+composição mudou. Os 19,21 s da repetição anual medem outro caso, em que a
+seleção de arquivos permanece idêntica.
 
-Essa alternativa aguarda medição. Os 19,21 s da repetição correspondem
-à mesma seleção de 12 arquivos. Uma carga incremental muda a seleção.
-Os [testes da Gold](../../tests/test_gold_prepare.py) cobrem datas disjuntas com
-duplicatas internas, colunas reordenadas e mudança da ocorrência mantida.
-Cada alternativa deve reproduzir os fatos, a linhagem, a quarentena e as
-contagens por fonte do [contrato Gold](gold-contract.md).
+| Cenário | Entradas refeitas (total → incremental) | Total (s) | Incremental (s) | Redução | Novos Parquets (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Entrada de dezembro | 7.001.619 → 582.304 | 16,905 | 1,403 | 91,7% | 1.275,56 → 106,66 |
+| Fonte tardia de janeiro (amostra) | 13.000 → 2.000 | 0,413 | 0,168 | 59,4% | 2,52 → 0,28 |
+
+**Dezembro.** A base de janeiro a novembro tinha 6.419.315 linhas e levou
+15,506 s para ser criada uma vez. A atualização reutilizou as 11 partições.
+Os dois métodos usam Arrow para gerar fatos e linhagem quando há uma única
+fonte verificada no mês, sem duplicatas internas nem quarentena. Cada fonte
+precisa ter linhas aceitas em um único mês, determinado por `FlightDate`.
+O script rejeita fontes que abrangem vários meses.
+
+**Fonte tardia.** A amostra inicial contém 1.000 linhas por mês. Dois arquivos
+de janeiro compartilham 500 linhas e têm colunas em ordem inversa. O arquivo
+de menor SHA-256 chega por último. Reprocessar janeiro com a deduplicação
+exata da Gold transferiu a origem mantida das 500 cópias para a nova fonte.
+Das 13.000 entradas, 12.500 foram mantidas. A seleção anterior permaneceu
+intacta. O mesmo processamento exato se aplica a meses com duplicatas
+internas ou quarentena. Os [testes](../../tests/test_benchmark_gold_incremental.py)
+cobrem esses casos e alterações indevidas nos arquivos anteriores.
+
+**Limites da medição.** Os tempos são medianas de três pares em ordem
+alternada. Incluem a construção das partições e os hashes dos novos Parquets.
+Os MB decimais representam arquivos novos, sem contar os reutilizados. A
+verificação inicial, a criação da base e a conferência final ficam fora do
+cronômetro. A primeira reconstrução foi comparada à Gold de referência em
+todas as colunas de fatos, linhagem e quarentena e nas contagens por fonte.
+As demais execuções tiveram os mesmos hashes dos Parquets. Conferimos também
+os hashes da base antes e depois. A seleção existe em memória e os arquivos
+são temporários. A medição não inclui publicar uma Gold de produção, adaptar
+as consultas ou consolidar as partições nos três arquivos do contrato atual.
+
+Execute na raiz, com o mesmo `$batch` acima e uma pasta nova. Permanecem
+`environment.json`, `december.json` e `late.json`, com tempos e volumes por par.
+
+```powershell
+uv run --locked python -m scripts.benchmark_gold_incremental --batch $batch --repeat 3 --sample-rows 1000 --output data/gold-incremental/bts-2025-01
+```
 
 ### Consultas e cobertura
 

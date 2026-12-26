@@ -9,8 +9,13 @@ from statistics import median
 import pyarrow.parquet as pq
 import pytest
 
+from aeroflow.gold import prepare
+from aeroflow.gold.quality import quality_report
+from aeroflow.gold.query import summarize
 from aeroflow.pipeline import PipelineInput, run_pipeline_many
 from aeroflow.validation.profile import FLIGHT_COLUMNS
+from aeroflow.validation.silver import verify_silver
+from scripts import benchmark_gold_combined as combined
 from scripts import benchmark_gold_dedup as bench
 
 
@@ -92,13 +97,14 @@ def test_shared_index_key_does_not_change_lineage(tmp_path, monkeypatch):
 
 def make_input(path, month, reverse=False, *, prefix="row", duplicate=False):
     header = (*FLIGHT_COLUMNS, "extra")
+    months = [month] * 6 if isinstance(month, int) else month
     with path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=header[::-1] if reverse else header)
         writer.writeheader()
-        for i in range(6):
+        for i, flight_month in enumerate(months):
             writer.writerow(
                 {
-                    "FlightDate": f"2025-{month:02d}-01",
+                    "FlightDate": f"2025-{flight_month:02d}-01",
                     "Reporting_Airline": "AA",
                     "Flight_Number_Reporting_Airline": "101",
                     "Origin": "AAA",
@@ -113,6 +119,155 @@ def make_input(path, month, reverse=False, *, prefix="row", duplicate=False):
                 }
             )
     return PipelineInput(path, "sample")
+
+
+def test_combined_benchmark_rotates_order_and_reconciles_costs(tmp_path):
+    inputs = [make_input(tmp_path / "one.csv", 1), make_input(tmp_path / "two.csv", 2)]
+    batch = run_pipeline_many(inputs, tmp_path / "original").gold
+    output = tmp_path / "results"
+    combined.benchmark(batch, output, [12], [50], 3)
+    assert {p.name for p in output.iterdir()} == {
+        "environment.json",
+        "rows-12-overlap-50.json",
+    }
+    data = json.loads((output / "rows-12-overlap-50.json").read_text())
+    rounds = data["trials"]
+    assert [list(t) for t in rounds] == [
+        ["sqlite", "coverage", "combined"],
+        ["coverage", "combined", "sqlite"],
+        ["combined", "sqlite", "coverage"],
+    ]
+    for mode in combined.MODES:
+        runs = [t[mode] for t in rounds]
+        summary = data["medians"][mode]
+        assert (
+            summary["peak_rss_bytes"] == median(r["peak_rss_bytes"] for r in runs) > 0
+        )
+        assert summary["index"] == ("compact" if mode == "combined" else "sqlite")
+        for trial in runs:
+            m = trial["measurement"]
+            assert m["retained"] == 9
+            assert m["temporary_bytes"] >= m["storage_bytes"] > 0
+            assert m["payload_comparisons"] == (3 if mode == "combined" else 0)
+    assert data["paired_seconds_saved"]["coverage_minus_combined"] == median(
+        t["coverage"]["measurement"]["wall_seconds"]
+        - t["combined"]["measurement"]["wall_seconds"]
+        for t in rounds
+    )
+    with pytest.raises(FileExistsError):
+        combined.benchmark(batch, output, [12], [50], 1)
+
+
+def build_with_index(monkeypatch, sources, root, index):
+    # Exercise the real Gold writer with only its per-row lookup replaced.
+    with (
+        monkeypatch.context() as patch,
+        closing(sqlite3.connect(":memory:")) as db,
+        BytesIO() as payload,
+    ):
+        compact = bench.CompactIndex(db, payload) if index == "compact" else None
+
+        def lookup(seen, record, values, indices):
+            connection = {"direct": None, "compact": compact, "sqlite": seen}[index]
+            return bench.lineage_record(connection, record, values, indices)
+
+        patch.setattr(prepare, "_lineage_record", lookup)
+        return prepare.prepare_gold(sources, root)
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "duplicate", "prefix", "reason"),
+    [
+        ([1, 3, 13, 1], [2, 4], False, "row", "disjoint"),
+        ([1, 1, 13], [2, 4], True, "row", "internal_duplicate"),
+        ([1, 1], [1, 2], False, "other", "shared_date"),
+        ([1, 1, 13], [1, 2], False, "row", "shared_date"),
+    ],
+)
+def test_combined_paths_match_published_gold(
+    tmp_path, monkeypatch, left, right, duplicate, prefix, reason
+):
+    inputs = [
+        make_input(tmp_path / "first.csv", left, duplicate=duplicate),
+        make_input(tmp_path / "second.csv", right, reverse=True, prefix=prefix),
+    ]
+    original = run_pipeline_many(inputs, tmp_path / "original")
+    evidence = []
+    for source in original.sources:
+        digest = source.bronze.stem
+        counts = verify_silver(source.silver, digest)["counts"]
+        evidence.append(
+            bench.SilverEvidence(
+                source.silver / "silver.parquet",
+                digest,
+                counts["silver"],
+                counts["exact_duplicate_rows"],
+            )
+        )
+    decision = bench.check_coverage(evidence)
+    assert decision.decision == reason
+    for mode in ("coverage", "combined"):
+        index = bench.index_for(mode, decision)
+        actual = build_with_index(monkeypatch, original.sources, tmp_path / mode, index)
+
+        assert actual.name == original.gold.name
+        assert (
+            prepare.verify_gold(actual)["source_counts"]
+            == prepare.verify_gold(original.gold)["source_counts"]
+        )
+        for name in ("facts.parquet", "lineage.parquet", "quarantine.parquet"):
+            assert pq.read_table(actual / name).equals(
+                pq.read_table(original.gold / name)
+            )
+        assert quality_report(actual) == quality_report(original.gold)
+        assert summarize(actual, ("month",)) == summarize(original.gold, ("month",))
+
+
+def test_combined_interruption_preserves_previous_gold(tmp_path, monkeypatch):
+    inputs = [
+        make_input(tmp_path / "one.csv", 1),
+        make_input(tmp_path / "two.csv", 1, reverse=True),
+    ]
+    baseline = run_pipeline_many(inputs, tmp_path / "original")
+    prior = prepare.verify_gold(baseline.gold)
+    output = tmp_path / "interrupted"
+    find_or_add = bench.CompactIndex.find_or_add
+
+    def interrupted(index, key, raw, source, row):
+        if row == 2:
+            raise OSError("Interrupted during indexing")
+        return find_or_add(index, key, raw, source, row)
+
+    monkeypatch.setattr(bench.CompactIndex, "find_or_add", interrupted)
+    with pytest.raises(OSError, match="Interrupted during indexing"):
+        build_with_index(monkeypatch, baseline.sources, output, "compact")
+    assert not (output / baseline.gold.name).exists()
+    assert not list(output.glob(f"{prepare.BATCH_STAGE}*"))
+    assert prepare.verify_gold(baseline.gold) == prior
+
+
+def test_incomplete_evidence_requires_exact_lookup():
+    decision = bench.check_coverage([])
+    assert bench.index_for("combined", decision) == "compact"
+    assert bench.index_for("coverage", decision) == "sqlite"
+    with pytest.raises(ValueError, match="Missing coverage"):
+        bench.index_for("combined", None)
+
+
+def test_combined_failure_does_not_publish_partial_measurements(tmp_path, monkeypatch):
+    inputs = [make_input(tmp_path / "one.csv", 1), make_input(tmp_path / "two.csv", 2)]
+    batch = run_pipeline_many(inputs, tmp_path / "original").gold
+    output = tmp_path / "results"
+
+    def interrupted(case, folder, repeat):
+        (folder / "rows.bin").write_bytes(b"incomplete")
+        raise OSError("Interrupted before publication")
+
+    monkeypatch.setattr(combined, "compare", interrupted)
+    with pytest.raises(OSError, match="Interrupted"):
+        combined.benchmark(batch, output, [12], [50], 1)
+    assert [p.name for p in output.iterdir()] == ["environment.json"]
+    prepare.verify_gold(batch)
 
 
 @pytest.mark.parametrize("compact", [False, True])
@@ -189,7 +344,8 @@ def test_coverage_compares_the_same_fixtures_and_cleans_up(tmp_path):
         )
 
 
-def test_shared_date_without_exact_copies_uses_sqlite(tmp_path):
+@pytest.mark.parametrize("mode", ["coverage", "combined"])
+def test_shared_date_without_exact_copies_uses_index(tmp_path, mode):
     original = run_pipeline_many(
         [
             make_input(tmp_path / "first.csv", 1),
@@ -199,12 +355,14 @@ def test_shared_date_without_exact_copies_uses_sqlite(tmp_path):
     )
     case = bench.make_fixture(tmp_path, bench.verified_inputs(original.gold), 12, 0)
     evidence = bench.fixture_evidence(case, tmp_path)
-    result = bench.measure(case, tmp_path, "coverage", evidence)
+    result = bench.measure(case, tmp_path, mode, evidence)
     assert result.coverage == bench.Coverage("shared_date", 1, 1)
     assert result.retained == 12
     assert result.sqlite_bytes > 0
+    assert (result.payload_bytes > 0) == (mode == "combined")
+    assert result.payload_comparisons == 0
     with pytest.raises(ValueError, match="match both"):
-        bench.measure(case, tmp_path, "coverage", evidence[:1])
+        bench.measure(case, tmp_path, mode, evidence[:1])
 
 
 def test_disjoint_dates_with_internal_copies_require_full_matching(tmp_path):

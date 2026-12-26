@@ -14,7 +14,7 @@ from itertools import combinations, count, zip_longest
 from pathlib import Path
 from statistics import median
 from time import perf_counter, process_time
-from typing import BinaryIO, Literal, cast
+from typing import Any, BinaryIO, Literal, cast
 
 import psutil
 import pyarrow.compute as pc
@@ -32,7 +32,7 @@ from aeroflow.validation.silver import build_silver, read_flight_header, verify_
 SCHEMA = "CREATE TABLE seen (hash BLOB, raw TEXT, source TEXT, row INTEGER, PRIMARY KEY(hash, raw))"
 type Rows = Iterator[list[str]]
 type Alternative = Literal["control", "compact", "coverage"]
-type Mode = Literal["sqlite"] | Alternative
+type Mode = Literal["sqlite", "combined"] | Alternative
 
 
 class NoIndex:
@@ -323,6 +323,24 @@ def fixture_evidence(case: Fixture, folder: Path) -> list[SilverEvidence]:
     return sources
 
 
+def lineage_record(
+    connection: sqlite3.Connection | None,
+    record: dict[str, Any],
+    values: list[str],
+    indices: list[int],
+) -> dict[str, Any]:
+    if connection is not None:
+        return _lineage_record(connection, record, values, indices)
+    if len(values) != len(indices):
+        raise ValueError("Accepted row has inconsistent field count")
+    return dict(
+        record,
+        retained=True,
+        retained_source_sha256=record["source_sha256"],
+        retained_source_row=record["source_row"],
+    )
+
+
 def scan(case: Fixture, connection: sqlite3.Connection | None, *, control: bool) -> int:
     retained = 0
     for digest, path in sorted(
@@ -335,17 +353,7 @@ def scan(case: Fixture, connection: sqlite3.Connection | None, *, control: bool)
             count = 0
             for count, values in enumerate(reader, start=1):
                 record = {"source_sha256": digest, "source_row": count}
-                if connection is None:
-                    if len(values) != len(indices):
-                        raise ValueError("Accepted row has inconsistent field count")
-                    result = dict(
-                        record,
-                        retained=True,
-                        retained_source_sha256=digest,
-                        retained_source_row=count,
-                    )
-                else:
-                    result = _lineage_record(connection, record, values, indices)
+                result = lineage_record(connection, record, values, indices)
                 original = digest, count
                 expected = case.winner(digest, count)
                 if control:
@@ -378,6 +386,19 @@ class Measurement:
     storage_bytes: int
     coverage: Coverage | None
     coverage_seconds: float
+    temporary_bytes: int
+
+
+def index_for(
+    mode: Mode, coverage: Coverage | None
+) -> Literal["direct", "compact", "sqlite", "control"]:
+    if mode == "coverage" or mode == "combined":
+        if coverage is None:
+            raise ValueError("Missing coverage check")
+        if coverage.decision == "disjoint":
+            return "direct"
+        return "compact" if mode == "combined" else "sqlite"
+    return mode
 
 
 def measure(
@@ -397,21 +418,22 @@ def measure(
         before = process.io_counters()
         cpu_start = process_time()
         start = perf_counter()
-        if mode == "coverage":
+        if mode in ("coverage", "combined"):
             if evidence is None or sorted(
                 (s.digest, s.rows) for s in evidence
             ) != sorted([(case.left_id, case.size), (case.right_id, case.size)]):
                 raise ValueError("Silver evidence must match both fixture sources")
             coverage = check_coverage(evidence)
             coverage_seconds = perf_counter() - start
-        if coverage and coverage.decision == "disjoint":
+        index = index_for(mode, coverage)
+        if index == "direct":
             connection = None
-        elif mode == "control":
+        elif index == "control":
             # Only the insert call is intercepted. The production function stays intact.
             connection = cast(sqlite3.Connection, NoIndex())
         else:
             db = stack.enter_context(closing(sqlite3.connect(folder / "seen.sqlite3")))
-            if mode == "compact":
+            if index == "compact":
                 payload = stack.enter_context((folder / "rows.bin").open("x+b"))
                 compact = CompactIndex(db, payload)
                 connection = cast(sqlite3.Connection, compact)
@@ -442,6 +464,12 @@ def measure(
             sqlite_bytes = pages * db.execute("PRAGMA page_size").fetchone()[0]
             if db.execute("SELECT count(*) FROM seen").fetchone()[0] != retained:
                 raise ValueError("SQLite row count does not reconcile")
+        # Logical database and payload sizes plus live SQLite side files.
+        temporary_bytes = (
+            sqlite_bytes
+            + payload_bytes
+            + sum(path.stat().st_size for path in folder.glob("seen.sqlite3-*"))
+        )
     return Measurement(
         elapsed,
         cpu,
@@ -456,6 +484,7 @@ def measure(
         sqlite_bytes + payload_bytes,
         coverage,
         coverage_seconds,
+        temporary_bytes,
     )
 
 
@@ -501,6 +530,17 @@ def compare(
     }
 
 
+def validate_scenarios(rows: list[int], overlaps: list[int], repeat: int) -> None:
+    if repeat < 1 or not rows or not overlaps:
+        raise ValueError("Specify at least one scenario and one repetition")
+    if any(n < 2 or n % 2 for n in rows) or any(p < 0 or p > 100 for p in overlaps):
+        raise ValueError("Use even positive row counts and overlap from 0 to 100")
+    if len(set(rows)) != len(rows) or len(set(overlaps)) != len(overlaps):
+        raise ValueError("Duplicate scenarios")
+    if any((n // 2) * p % 100 for n in rows for p in overlaps):
+        raise ValueError("Overlap must yield a whole number of shared rows per file")
+
+
 def benchmark(
     batch: Path | None,
     output: Path,
@@ -513,14 +553,7 @@ def benchmark(
 ) -> None:
     if coverage and (compact or batch is None):
         raise ValueError("Date coverage requires a verified batch without --compact")
-    if repeat < 1 or not rows or not overlaps:
-        raise ValueError("Specify at least one scenario and one repetition")
-    if any(n < 2 or n % 2 for n in rows) or any(p < 0 or p > 100 for p in overlaps):
-        raise ValueError("Use even positive row counts and overlap from 0 to 100")
-    if len(set(rows)) != len(rows) or len(set(overlaps)) != len(overlaps):
-        raise ValueError("Duplicate scenarios")
-    if any((n // 2) * p % 100 for n in rows for p in overlaps):
-        raise ValueError("Overlap must yield a whole number of shared rows per file")
+    validate_scenarios(rows, overlaps, repeat)
     if output.exists():
         raise FileExistsError(output)
     paths, evidence = (

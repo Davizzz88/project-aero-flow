@@ -5,11 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from aeroflow.gold import prepare
+from aeroflow.gold import dedup, prepare
+from aeroflow.infrastructure.observability import listen
 from aeroflow.pipeline import run_pipeline_many
 from aeroflow.validation.profile import FLIGHT_COLUMNS
-from scripts import benchmark_year_combined as combined
-from scripts.benchmark_gold_dedup import CompactIndex
 from scripts.benchmark_year import STEM, benchmark, inputs_for_year
 from scripts.compare_gold_years import compare
 
@@ -79,16 +78,21 @@ def test_annual_benchmark_requires_all_files_before_writing(tmp_path):
     assert not output.exists()
 
 
-def test_combined_year_matches_reference_and_restores_writer(tmp_path):
+def test_independent_years_match_without_opening_an_index(tmp_path, monkeypatch):
     make_year(tmp_path)
     reference, candidate = tmp_path / "reference", tmp_path / "candidate"
-    original = prepare._prepare, prepare._lineage_record
     benchmark(tmp_path, reference, 2024, 1)
-    combined.benchmark(tmp_path, candidate, 2024, 1)
-    assert (prepare._prepare, prepare._lineage_record) == original
+
+    def unexpected_index(*args):
+        pytest.fail("Disjoint dates should bypass the index")
+
+    monkeypatch.setattr(dedup, "CompactIndex", unexpected_index)
+    benchmark(tmp_path, candidate, 2024, 1)
     report = compare(reference, candidate)
     assert report["counts"]["retained"] == 366
     assert report["strategy"]["index"] == "direct"
+    assert report["strategy"]["payload_bytes"] == 0
+    assert report["strategy"]["comparisons"] == 0
     assert report["strategy"]["coverage"]["distinct_dates"] == 366
     assert report["matching_groups"] == {
         "overall": 1,
@@ -97,7 +101,7 @@ def test_combined_year_matches_reference_and_restores_writer(tmp_path):
         "origin_id,destination_id": 1,
     }
     with pytest.raises(FileExistsError):
-        combined.benchmark(tmp_path, reference, 2024, 1)
+        benchmark(tmp_path, reference, 2024, 1)
     with pytest.raises(ValueError, match="independent"):
         compare(reference, reference)
 
@@ -115,40 +119,47 @@ def test_combined_year_matches_reference_and_restores_writer(tmp_path):
         compare(reference, candidate)
 
 
-def test_combined_overlap_replay_and_cleanup_after_failure(tmp_path, monkeypatch):
+def test_overlap_replay_and_cleanup_after_failure(tmp_path, monkeypatch):
     make_year(tmp_path)
     sources = inputs_for_year(tmp_path, 2024)[:2]
     first, second = (item.source for item in sources)
     with second.open("a", encoding="utf-8") as stream:
         stream.write(first.read_text().splitlines()[1] + "\n")
         stream.write("invalid,width\n")
-    baseline = run_pipeline_many(sources, tmp_path / "reference")
     root = tmp_path / "candidate"
-    original = prepare._prepare, prepare._lineage_record
 
     def interrupted(*args):
         raise OSError("Interrupted during compact lookup")
 
     with monkeypatch.context() as patch:
-        patch.setattr(CompactIndex, "find_or_add", interrupted)
-        with (
-            pytest.raises(OSError, match="Interrupted"),
-            combined.combined_gold(root / "gold"),
-        ):
+        patch.setattr(dedup.CompactIndex, "find_or_add", interrupted)
+        with pytest.raises(OSError, match="Interrupted"):
             run_pipeline_many(sources, root)
-    assert (prepare._prepare, prepare._lineage_record) == original
     assert not any(path.is_dir() for path in (root / "gold").iterdir())
 
-    with combined.combined_gold(root / "gold") as decisions:
+    decisions = []
+
+    def capture(name, fields):
+        if name == "gold.deduplication":
+            decisions.append(fields)
+
+    with listen(capture):
         result = run_pipeline_many(sources, root)
         assert run_pipeline_many(sources, root).gold == result.gold
     assert len(decisions) == 1
     assert decisions[0]["index"] == "compact"
-    assert decisions[0]["coverage"]["decision"] == "shared_date"
+    assert decisions[0]["decision"] == "shared_date"
     assert decisions[0]["comparisons"] == 1
-    assert decisions[0]["counts"]["quarantine"] == 1
-    assert decisions[0]["counts"]["excluded_exact_duplicates"] == 1
-    assert prepare.verify_gold(result.gold) == prepare.verify_gold(baseline.gold)
+    assert decisions[0]["payload_read_bytes"] > 0
+    assert prepare.verify_gold(result.gold)["counts"] == {
+        "input": 62,
+        "silver": 61,
+        "retained": 60,
+        "quarantine": 1,
+        "excluded_exact_duplicates": 1,
+    }
+    assert not (result.gold / "rows.bin").exists()
+    assert not (result.gold / "seen.sqlite3").exists()
     assert [p for p in (root / "gold").iterdir() if p.is_dir()] == [result.gold]
 
 

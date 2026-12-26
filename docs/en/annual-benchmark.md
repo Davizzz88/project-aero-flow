@@ -3,10 +3,10 @@
 # Annual benchmark · January–December 2025
 
 The 12 BTS files contained **7,001,619 records** in 3,169,093,156 bytes.
-The reference pipeline took **2 h 32 min 16 s**. In the
-[annual validation of configuration C](#annual-validation-of-configuration-c),
-runtime fell to **15 min 24 s** on the same files, a reduction of **89.89%**.
-The experiment preserved the Gold batch ID and all three Parquet files.
+With [configuration C](#annual-validation-of-configuration-c) integrated into
+the pipeline, runtime fell from **2 h 32 min 16 s** to **15 min 30 s** on the
+same machine (**89.82%**). The Gold batch ID and all three Parquet files
+remained identical.
 
 [Gold](../../src/aeroflow/gold/prepare.py) accounted for **91.69%** of the
 reference wall time. Of the 35,573 pipeline samples, 32,125 pointed to
@@ -18,60 +18,59 @@ cost of deduplication. The `aeroflow benchmark` command times queries on an exis
 
 ## Annual validation of configuration C
 
-The [experiment](../../scripts/benchmark_year_combined.py) ran the same
-pipeline in a fresh root. A dedicated Python process changed only how Gold
-locates the retained occurrence. Production still uses strategy A. Each run
-built all 25 stages from scratch and replayed the selection in the same process.
+Reference A indexed every row in SQLite. Experiment C tested date coverage
+inside the benchmark process. The last column measures the
+[integrated implementation](../../src/aeroflow/gold/dedup.py) through the normal pipeline.
+Each run built 25 stages in a fresh directory and replayed the selection in the same process.
 
-| Measure | Reference A | Experiment C |
-| --- | ---: | ---: |
-| Bronze | 5.98 s | 7.25 s |
-| Silver | 752.08 s | 777.80 s |
-| Gold | 8,377.06 s | 137.48 s |
-| **Full pipeline** | **9,136.09 s** | **923.57 s** |
-| Records per second | 766 | 7,581 |
-| Process CPU | 1,653.56 s | 915.72 s |
-| Sampled peak RSS | 341.59 MB | 417.30 MB |
-| Process reads | 328.22 GB | 118.78 GB |
-| Process writes | 172.59 GB | 74.05 GB |
-| Peak temporary Gold SQLite size | 11.45 GB | 12,288 bytes |
-| Replay with 25 reused stages | 19.21 s | 15.14 s |
+| Measure | Reference A | Experiment C | Integrated C |
+| --- | ---: | ---: | ---: |
+| Bronze | 5.98 s | 7.25 s | 6.57 s |
+| Silver | 752.08 s | 777.80 s | 784.81 s |
+| Gold | 8,377.06 s | 137.48 s | 137.50 s |
+| **Full pipeline** | **9,136.09 s** | **923.57 s** | **929.81 s** |
+| Records per second | 766 | 7,581 | 7,530 |
+| Process CPU | 1,653.56 s | 915.72 s | 919.11 s |
+| Sampled peak RSS | 341.59 MB | 417.30 MB | 407.36 MB |
+| Process reads | 328.22 GB | 118.78 GB | 118.78 GB |
+| Process writes | 172.59 GB | 74.05 GB | 74.05 GB |
+| Peak temporary Gold SQLite size | 11.45 GB | 12,288 bytes | 0 bytes |
+| Replay with 25 reused stages | 19.21 s | 15.14 s | 15.61 s |
 
-**What changed.** The coverage check took 0.423 s within Gold runtime.
-The 365 dates were disjoint across sources and no source flagged internal
-copies. Gold retained each row with its own provenance without populating
-the index. The 12,288 bytes represent the empty schema that the current
-writer still creates and removes. Gold runtime fell by **98.36%**. Silver
-accounted for **84.22%** of total runtime. Peak RSS rose by **75.71 MB**.
+**Direct path.** The coverage check took 0.402 s within Gold. All 365 dates
+were disjoint across sources and Silver flagged no internal copies. The
+experiment still created an empty database. Integrated C skips both the
+database and the auxiliary file. Compared with A, Gold time fell **98.36%**
+and peak process memory rose **65.77 MB**. Silver now accounts for **84.41%**
+of total runtime.
 
 **Equivalence.** The [independent comparison](../../scripts/compare_gold_years.py)
-verified identical batch IDs, manifests, checksums of all three Parquet files
-and audit results. It checked the overall summary and every group across
-12 months, 14 carriers and 6,938 routes. Median query times for C were
-5.66 s, 9.47 s, 12.09 s and 14.22 s respectively. Queries on published data
-did not get faster.
+confirmed the same batch, manifest, checksums of all three Parquet files and
+audit results. It compared the overall summary and every group across 12 months,
+14 carriers and 6,938 routes. Median query times for integrated C were 5.05 s,
+7.30 s, 9.79 s and 12.13 s respectively.
 
-**Control with copies.** In a separate check we generated two CSV pairs
-using `make_fixture` from the [isolated benchmark](../../scripts/benchmark_gold_dedup.py).
-Each pair contained 10,000 BTS inputs. With 10% and 100% overlap, C selected
-the compact index and excluded 500 and 5,000 copies respectively. Manifests,
-checksums and metrics matched the reference in both cases. The
-[tests](../../tests/test_benchmark_year.py) also cover quarantine and recovery
-after interruption.
+**Control with copies.** We generated two pairs of CSV files with 10,000 inputs
+per pair using [make_fixture](../../scripts/benchmark_gold_dedup.py). At 10% and
+100% overlap, integrated Gold chose the compact index and excluded 500 and
+5,000 copies respectively. Manifests, checksums, quality results and metrics
+matched the reference. The [tests](../../tests/test_benchmark_year.py) also
+cover quarantine, interruption and reuse.
 
-**Limits.** Each strategy ran once from scratch on different dates in the
-same environment. Times include reading and publishing local data. The
-audit and queries were timed separately. Replay verifies and reuses the
-existing Gold batch without running the coverage decision again. The observed
-gain applies to these inputs and cannot predict annual runtime with overlap.
+**Limits.** Each column represents one run at a different time in the same
+environment. Total time includes local reads and publication. We timed the
+audit (13.51 s for integrated C) and queries separately. Replay reused all 25
+stages without repeating the decision. The 2025 run does not measure compact
+index performance at annual scale with overlapping inputs.
 
-To reproduce after the [reference run](#how-to-reproduce-this-run), use a fresh
-directory. The decision is in `strategy.json`. The comparison writes
-`comparison.json` after checking both batches.
+To compare the [integrated run](#how-to-reproduce-this-run) with the reference,
+use historical output from A in `annual-01`. To recreate it, run the same
+annual command in a separate checkout of commit `9d408be` with the same CSV
+files and environment, writing to `annual-01` instead of `production-01`.
+Running the annual script twice on the current version measures C twice.
 
 ```powershell
-uv run --locked python -m scripts.benchmark_year_combined --inputs data/bts-2025 --output data/bts-2025/combined-01 --year 2025 --repeat 5
-uv run --locked python -m scripts.compare_gold_years --reference data/bts-2025/annual-01 --candidate data/bts-2025/combined-01 --output data/bts-2025/combined-01/comparison.json
+uv run --locked python -m scripts.compare_gold_years --reference data/bts-2025/annual-01 --candidate data/bts-2025/production-01 --output data/bts-2025/production-01/comparison.json
 ```
 
 ## Interpreting the experiments
@@ -84,16 +83,16 @@ records the criteria for preserving the current contract.
 
 | Question | Evidence | Limit |
 | --- | --- | --- |
-| [Can we skip the index?](#option-6--date-coverage) | Yes in all three scenarios with disjoint dates. Median time fell by 86.6% to 92.4%. | All eight scenarios with copies fell back to the current SQLite implementation. |
+| [Can we skip the index?](#option-6--date-coverage) | Yes in all three scenarios with disjoint dates. Median time fell by 86.6% to 92.4%. | All eight scenarios with copies fell back to the original SQLite implementation. |
 | [What if we need to compare rows?](#option-3--compact-index-with-exact-confirmation) | The compact index reduced median time by 29.0% to 54.9% across the eight scenarios with copies. | The auxiliary file requires space and rereads. Samples with copies reached 100,000 inputs. |
 | [Can we reuse months?](#option-7--incremental-gold) | Adding December took 1.403 s at the median, down from 16.905 s with a full rebuild, by reusing 11 partitions. | The reference rebuild also used partitions. Timing excludes Gold v2 publication. |
 
 The table's ranges compare medians across three pairs per scenario against each
 experiment's own SQLite reference. The deduplication experiments used the
-same CSVs in separate runs. Each batch takes only one of the proposed paths.
+same CSVs in separate runs. Each batch takes only one of the two paths.
 The gains cannot be added or used to predict full pipeline runtime.
 The annual batch contains no copies and cannot exercise the compact index
-on its own under the proposed combination.
+on its own in configuration C.
 
 ## What the measurements cover
 
@@ -106,7 +105,7 @@ analytical queries are outside the pipeline timer.
 
 ### Time and resources
 
-The December 24, 2026 run used the pipeline at `be5d06a` on Windows 11,
+The December 24, 2026 reference run used the pipeline at `be5d06a` on Windows 11,
 Ryzen 5 5600 (6 cores, 12 logical processors), 16 GB of RAM and an NVMe SSD.
 Python 3.14.2, PyArrow 26.0.1, DuckDB 2.0.1, pandas 3.1.2 and psutil 7.2.2.
 Storage units are decimal.
@@ -167,13 +166,13 @@ inside `seen.execute`. The test below estimates the added cost of using the inde
 #### Isolated deduplication benchmark
 
 The [isolated benchmark](../../scripts/benchmark_gold_dedup.py) calls Gold's
-`_lineage_record`. Each pair reads the same two derived CSV files, aligns
+`lineage_record`. Each pair reads the same two derived CSV files, aligns
 fields by header, serializes values, computes SHA-256 and checks lineage
 row by row. The source hash and row position stand in for the Silver record.
 
-- **Control.** The insert call always reports a new row without accessing
+- **Control.** The control treats every row as new without accessing
   SQLite. This measures the shared work and retains every row.
-- **SQLite.** Each repetition creates an empty on-disk database with Gold's
+- **SQLite.** Each repetition creates an empty on-disk database with Gold's original
   `(hash, raw)` key. For every copy, the test checks the retained source hash
   and row against the known positions in the two CSV files.
 
@@ -230,7 +229,7 @@ within each group. Sampling is deterministic.
 uv run --locked python scripts/benchmark_gold_dedup.py --synthetic --output data/gold-dedup/demo
 
 $id = "aa59b240dd85dd87f5e4fa33be742d5d8279f1a76195de083c48beff53364f0d"
-$batch = "data/bts-2025/annual-01/gold/$id-v2"
+$batch = "data/bts-2025/production-01/gold/$id-v2"
 uv run --locked python scripts/benchmark_gold_dedup.py --batch $batch --rows 10000 100000 --overlap 0 1 10 50 100 --repeat 3 --output data/gold-dedup/bts-2025-01
 uv run --locked python scripts/benchmark_gold_dedup.py --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/bts-2025-500k
 ```
@@ -253,13 +252,13 @@ every byte matches. Distinct rows can share a key.
 
 We repeated all 11 scenarios with the same input hashes. Each scenario
 alternates method order across three pairs. Savings are the median of
-current SQLite time minus compact time within each pair. Timing includes
+original SQLite time minus compact time within each pair. Timing includes
 flushing the auxiliary file buffer. Compact logical storage includes both
 the database and that file, excluding SQLite journals. The last column
 counts bytes read to confirm candidates, including cached reads. All sizes
 use decimal MB.
 
-| Input rows | Overlap | Current (s) | Compact (s) | Saved (s) | Current (MB) | Compact (MB) | Reread (MB) |
+| Input rows | Overlap | Reference (s) | Compact (s) | Saved (s) | Reference (MB) | Compact (MB) | Reread (MB) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 10,000 | 0% | 0.441 | 0.252 | 0.196 | 16.41 | 7.51 | 0.00 |
 | 10,000 | 1% | 0.441 | 0.232 | 0.207 | 16.29 | 7.49 | 0.03 |
@@ -283,8 +282,8 @@ The retained source and row number matched for every input across all 33
 pairs. We also checked lineage against Gold on three 1,000-row samples
 with 0%, 10% and 100% overlap. The [tests](../../tests/test_benchmark_gold_dedup.py)
 force different candidates to share one key and check that truncated reads
-fail. These gains apply to the isolated experiment. Production Gold remains
-unchanged and annual runtime with this index is still unknown.
+fail. These gains apply to the isolated experiment. Annual runtime with the
+compact index is still unknown.
 
 To reproduce, reuse `$batch` from above and choose fresh output directories.
 JSON reports include `payload_comparisons`, `payload_read_bytes`, `payload_bytes`
@@ -322,10 +321,10 @@ as before. We built and verified Silver for each pair of CSVs before timing.
 Both times include reading CSVs, checking lineage and setting up the database
 when needed. The check column shows the median portion of the alternative's time spent
 choosing a path, in milliseconds. The last column gives the median of three
-paired differences in seconds (current minus alternative). Negative values
+paired differences in seconds (reference minus alternative). Negative values
 indicate a slowdown.
 
-| Input rows | Overlap | Path | Check (ms) | Current (s) | Alternative (s) | Saved (s) |
+| Input rows | Overlap | Path | Check (ms) | Reference (s) | Alternative (s) | Saved (s) |
 | ---: | ---: | --- | ---: | ---: | ---: | ---: |
 | 10,000 | 0% | No index | 3.18 | 0.455 | 0.061 | 0.394 |
 | 10,000 | 1% | SQLite | 3.57 | 0.459 | 0.468 | 0.011 |
@@ -361,8 +360,8 @@ uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch
 The [combined benchmark](../../scripts/benchmark_gold_combined.py) measures the
 same CSV scan and lineage checks with three strategies.
 
-- **A** uses current SQLite for every row.
-- **B** checks date coverage and uses current SQLite when rows need comparison.
+- **A** uses original SQLite for every row.
+- **B** checks date coverage and uses original SQLite when rows need comparison.
 - **C** runs the same check and uses the compact index with exact confirmation
   when comparison is necessary.
 
@@ -507,7 +506,7 @@ measurement. It stayed in the batch and outside the arrival delay denominator.
 
 ```powershell
 uv sync --locked
-uv run --locked python scripts/benchmark_year.py --year 2025 --inputs data/bts-2025 --output data/bts-2025/annual-01 --repeat 5
+uv run --locked python scripts/benchmark_year.py --year 2025 --inputs data/bts-2025 --output data/bts-2025/production-01 --repeat 5
 ```
 
 | Month (ZIP) | Records | CSV SHA-256 |
@@ -534,8 +533,16 @@ uv run --locked python scripts/benchmark_year.py --year 2025 --inputs data/bts-2
 | --- | --- |
 | `environment.json` | Start time in UTC, year, platform, Python, packages, CPU count and RAM |
 | `fresh.json`, `replay.json` | Wall time, CPU time, process I/O, sampled memory, temporary SQLite file sizes, frame counts, catalog execution and stages |
+| `strategy.json` | Gold decision, coverage, comparisons, auxiliary file bytes and batch counts |
+| `comparison.json` | Optional equivalence check and measurements for both runs |
 | `audit.json` | Audit time, batch ID, monthly coverage, airport checks, quality and delay populations |
 | `queries.json` | Verified session opening time, number of result groups, individual timings and medians |
+
+On the direct path Gold never opens SQLite. In that case the sampler omits
+`gold_peak_temp_db_bytes` and the comparison reports `null`. The decision in
+`strategy.json` and the [staging test](../../tests/test_gold_dedup.py) explain
+the 0 bytes reported for integrated C. A missing sample alone cannot prove
+that a file never existed.
 
 The sampler waits 250 ms between observations. It records the nearest AeroFlow
 frame on the pipeline thread. Frame counts help locate expensive code paths.

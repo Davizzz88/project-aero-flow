@@ -19,9 +19,10 @@ from typing import Any
 import psutil
 
 from aeroflow.gold.audit import audit_months
+from aeroflow.gold.prepare import verify_gold
 from aeroflow.gold.session import GoldSession
 from aeroflow.infrastructure.catalog import Catalog
-from aeroflow.infrastructure.observability import execution
+from aeroflow.infrastructure.observability import Field, execution, listen
 from aeroflow.pipeline import PipelineInput, run_pipeline_many
 
 STEM = "On_Time_Reporting_Carrier_On_Time_Performance_"
@@ -153,9 +154,41 @@ def benchmark(directory: Path, root: Path, year: int, repeat: int) -> None:
             "sample_seconds": SAMPLE_SECONDS,
         },
     )
-    gold = run_once(sources, root, "fresh")
-    if run_once(sources, root, "replay") != gold:
-        raise RuntimeError("Replay produced a different batch")
+    decisions: list[dict[str, Field]] = []
+
+    def capture(name: str, fields: dict[str, Field]) -> None:
+        if name == "gold.deduplication":
+            decisions.append(fields)
+
+    with listen(capture):
+        gold = run_once(sources, root, "fresh")
+        if len(decisions) != 1:
+            raise RuntimeError("Expected exactly one Gold deduplication decision")
+        if run_once(sources, root, "replay") != gold or len(decisions) != 1:
+            raise RuntimeError("Replay did not reuse the original Gold batch")
+    decision = decisions[0]
+    manifest = verify_gold(gold)
+    save(
+        root / "strategy.json",
+        {
+            "batch_id": manifest["batch_id"],
+            "counts": manifest["counts"],
+            "coverage": {
+                key: decision[key]
+                for key in ("decision", "distinct_dates", "overlapping_pairs")
+            },
+            **{
+                key: decision[key]
+                for key in (
+                    "index",
+                    "coverage_seconds",
+                    "payload_bytes",
+                    "comparisons",
+                    "payload_read_bytes",
+                )
+            },
+        },
+    )
     start = perf_counter()
     audit = audit_months(gold, months, lookup)
     save(root / "audit.json", {"wall_seconds": perf_counter() - start, **asdict(audit)})

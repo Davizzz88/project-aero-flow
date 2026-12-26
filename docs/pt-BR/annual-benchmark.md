@@ -3,10 +3,10 @@
 # Benchmark anual · janeiro a dezembro de 2025
 
 Os 12 arquivos do BTS somaram **7.001.619 registros** em 3.169.093.156 bytes.
-O pipeline de referência levou **2 h 32 min 16 s**. Na
-[validação anual da configuração C](#validação-anual-da-configuração-c),
-o tempo caiu para **15 min 24 s** com os mesmos arquivos, uma redução de
-**89,89%**. O experimento preservou o identificador e os três Parquets da Gold.
+Com a [configuração C](#validação-anual-da-configuração-c) integrada ao pipeline,
+o tempo caiu de **2 h 32 min 16 s** para **15 min 30 s** na mesma máquina
+(**89,82%**). O identificador do lote e os três Parquets da Gold permaneceram
+idênticos.
 
 A [Gold](../../src/aeroflow/gold/prepare.py) concentrou **91,69%** do tempo
 na referência. Das 35.573 amostras do pipeline, 32.125 apontaram para a chamada
@@ -18,61 +18,59 @@ da deduplicação. O comando `aeroflow benchmark` mede consultas em um lote pron
 
 ## Validação anual da configuração C
 
-O [experimento](../../scripts/benchmark_year_combined.py) executou o mesmo
-pipeline em uma raiz nova. Em um processo Python isolado, substituiu apenas
-a escolha de como localizar a ocorrência mantida na Gold. A produção continua
-usando a estratégia A. Cada rodada construiu as 25 etapas do zero e depois
-repetiu a seleção no mesmo processo.
+A referência A indexava cada linha no SQLite. O experimento C testou a escolha
+por cobertura no processo do benchmark. A última coluna mede a
+[implementação integrada](../../src/aeroflow/gold/dedup.py) pelo pipeline normal.
+Cada rodada construiu 25 etapas em uma pasta nova e repetiu a seleção no mesmo processo.
 
-| Medida | Referência A | Experimento C |
-| --- | ---: | ---: |
-| Bronze | 5,98 s | 7,25 s |
-| Silver | 752,08 s | 777,80 s |
-| Gold | 8.377,06 s | 137,48 s |
-| **Pipeline completo** | **9.136,09 s** | **923,57 s** |
-| Registros por segundo | 766 | 7.581 |
-| CPU do processo | 1.653,56 s | 915,72 s |
-| Pico de RAM amostrado | 341,59 MB | 417,30 MB |
-| Leituras do processo | 328,22 GB | 118,78 GB |
-| Escritas do processo | 172,59 GB | 74,05 GB |
-| Pico do SQLite temporário da Gold | 11,45 GB | 12.288 bytes |
-| Repetição com 25 etapas reutilizadas | 19,21 s | 15,14 s |
+| Medida | Referência A | Experimento C | C integrada |
+| --- | ---: | ---: | ---: |
+| Bronze | 5,98 s | 7,25 s | 6,57 s |
+| Silver | 752,08 s | 777,80 s | 784,81 s |
+| Gold | 8.377,06 s | 137,48 s | 137,50 s |
+| **Pipeline completo** | **9.136,09 s** | **923,57 s** | **929,81 s** |
+| Registros por segundo | 766 | 7.581 | 7.530 |
+| CPU do processo | 1.653,56 s | 915,72 s | 919,11 s |
+| Pico de RAM amostrado | 341,59 MB | 417,30 MB | 407,36 MB |
+| Leituras do processo | 328,22 GB | 118,78 GB | 118,78 GB |
+| Escritas do processo | 172,59 GB | 74,05 GB | 74,05 GB |
+| Pico do SQLite temporário da Gold | 11,45 GB | 12.288 bytes | 0 bytes |
+| Repetição com 25 etapas reutilizadas | 19,21 s | 15,14 s | 15,61 s |
 
-**O que mudou.** A verificação de cobertura levou 0,423 s dentro do tempo da
-Gold. As 365 datas eram disjuntas entre as fontes e nenhuma fonte sinalizou
-duplicatas internas. A Gold manteve cada linha com sua origem, sem preencher
-o índice. Os 12.288 bytes correspondem à estrutura vazia que o gravador atual
-ainda cria e remove. O tempo da Gold caiu **98,36%**. A Silver passou a
-responder por **84,22%** do tempo total. O pico de RAM subiu **75,71 MB**.
+**Caminho direto.** A verificação de cobertura levou 0,402 s dentro da Gold.
+As 365 datas eram disjuntas entre fontes e a Silver não sinalizou cópias
+internas. O experimento ainda criava um banco vazio. A versão integrada
+dispensou tanto o banco quanto o arquivo auxiliar. Em relação à referência A, o tempo
+da Gold caiu **98,36%** e o pico de memória do processo subiu **65,77 MB**.
+A Silver passou a ocupar **84,41%** do tempo total.
 
 **Equivalência.** A [comparação independente](../../scripts/compare_gold_years.py)
-verificou o mesmo identificador de lote, manifestos iguais, hashes idênticos
-dos três Parquets e os mesmos resultados na auditoria. Conferiu também os
-valores do resumo geral, dos 12 meses, das 14 companhias e das 6.938 rotas.
-As medianas das consultas de C foram 5,66 s, 9,47 s, 12,09 s e 14,22 s,
-respectivamente. A leitura dos dados publicados não ficou mais rápida.
+confirmou o mesmo lote, manifesto, hashes dos três Parquets e auditoria.
+Também conferiu os resultados gerais e cada grupo de 12 meses, 14 companhias
+e 6.938 rotas. Na versão integrada, as medianas das consultas foram 5,05 s,
+7,30 s, 9,79 s e 12,13 s, respectivamente.
 
-**Controle com cópias.** Em uma verificação separada, geramos dois pares de
-CSVs com `make_fixture` do [benchmark isolado](../../scripts/benchmark_gold_dedup.py).
-Cada par continha 10.000 entradas do BTS. Com sobreposição de 10% e 100%, C
-acionou o índice compacto e excluiu 500 e 5.000 cópias, respectivamente.
-Manifestos, hashes e indicadores coincidiram com a referência em ambos os
-casos. Os [testes](../../tests/test_benchmark_year.py) também cobrem quarentena
-e recuperação após interrupção.
+**Controle com cópias.** Geramos dois pares de CSVs de 10.000 registros por par
+com [make_fixture](../../scripts/benchmark_gold_dedup.py). Com 10% e 100% de
+sobreposição, a Gold integrada escolheu o índice compacto e excluiu 500 e
+5.000 cópias, respectivamente. Manifestos, hashes, qualidade e indicadores
+coincidiram com a referência. Os [testes](../../tests/test_benchmark_year.py)
+cobrem também quarentena, interrupção e reutilização.
 
-**Limites.** Há uma execução inicial de cada estratégia em datas diferentes
-no mesmo ambiente. Os tempos incluem a leitura e a publicação local. A
-auditoria e as consultas foram medidas à parte. A repetição verifica e
-reutiliza a Gold pronta, sem executar a nova decisão de cobertura. O ganho
-observado vale para estes dados e não estima o tempo anual com sobreposição.
+**Limites.** Cada coluna representa uma rodada em uma data ou horário diferente
+no mesmo ambiente. A leitura e a publicação locais entram no tempo total.
+A auditoria (13,51 s na versão integrada) e as consultas foram medidas à parte.
+A repetição reutilizou as 25 etapas sem refazer a decisão. O ano de 2025
+não mede o custo do índice compacto em escala anual com sobreposição.
 
-Para reproduzir após a [rodada de referência](#como-reproduzir-a-rodada), use uma
-pasta nova. A decisão fica em `strategy.json`. A comparação grava
-`comparison.json` após conferir os dois lotes.
+Para comparar a [rodada integrada](#como-reproduzir-a-rodada) com a referência,
+use uma saída histórica de A em `annual-01`. Para recriá-la, execute o mesmo
+comando anual em uma cópia separada do commit `9d408be`, com os mesmos CSVs,
+ambiente e caminho de saída `annual-01` em vez de `production-01`. Na versão
+atual, duas execuções do script anual usam C.
 
 ```powershell
-uv run --locked python -m scripts.benchmark_year_combined --inputs data/bts-2025 --output data/bts-2025/combined-01 --year 2025 --repeat 5
-uv run --locked python -m scripts.compare_gold_years --reference data/bts-2025/annual-01 --candidate data/bts-2025/combined-01 --output data/bts-2025/combined-01/comparison.json
+uv run --locked python -m scripts.compare_gold_years --reference data/bts-2025/annual-01 --candidate data/bts-2025/production-01 --output data/bts-2025/production-01/comparison.json
 ```
 
 ## Como interpretar os experimentos
@@ -85,16 +83,16 @@ registra os critérios para preservar o contrato atual.
 
 | Pergunta | Evidência | Limite |
 | --- | --- | --- |
-| [Podemos dispensar o índice?](#alternativa-6--cobertura-temporal) | Sim nos três cenários com datas disjuntas. A redução do tempo mediano variou de 86,6% a 92,4%. | Nos oito cenários com cópias, o teste voltou ao SQLite atual. |
+| [Podemos dispensar o índice?](#alternativa-6--cobertura-temporal) | Sim nos três cenários com datas disjuntas. A redução do tempo mediano variou de 86,6% a 92,4%. | Nos oito cenários com cópias, o teste voltou ao SQLite original. |
 | [E quando precisamos comparar linhas?](#alternativa-3--índice-compacto-com-confirmação-exata) | O índice compacto reduziu o tempo mediano entre 29,0% e 54,9% nos oito cenários com cópias. | O arquivo auxiliar exige espaço e releituras. As amostras com cópias chegaram a 100 mil entradas. |
 | [Podemos reaproveitar meses?](#alternativa-7--gold-incremental) | Adicionar dezembro reduziu o tempo mediano de 16,905 s para 1,403 s ao reaproveitar 11 partições. | A reconstrução de referência também usou partições. A medição exclui a publicação da Gold v2. |
 
 As faixas da tabela comparam medianas de três pares por cenário, cada uma com
 a sua referência SQLite. Os experimentos de deduplicação usaram os mesmos CSVs
-em rodadas distintas. Cada lote segue apenas um dos caminhos propostos.
+em rodadas distintas. Cada lote segue apenas um dos dois caminhos.
 Os ganhos não se somam e não permitem prever a duração do pipeline completo.
 O lote anual não contém cópias e, sozinho, não exercita o índice compacto
-na combinação proposta.
+na configuração C.
 
 ## O que a medição abrange
 
@@ -107,7 +105,7 @@ interpretador, auditoria e consultas analíticas ficam fora desse intervalo.
 
 ### Tempo e recursos
 
-A rodada de 24 de dezembro de 2026 usou o pipeline de `be5d06a` em Windows 11,
+A referência de 24 de dezembro de 2026 usou o pipeline de `be5d06a` em Windows 11,
 Ryzen 5 5600 (6 núcleos, 12 processadores lógicos), 16 GB de RAM e SSD NVMe.
 Python 3.14.2, PyArrow 26.0.1, DuckDB 2.0.1, pandas 3.1.2 e psutil 7.2.2.
 As unidades de armazenamento são decimais.
@@ -168,15 +166,15 @@ dentro de `seen.execute`. O teste abaixo estima o custo adicional de usar o índ
 #### Benchmark isolado da deduplicação
 
 O [benchmark isolado](../../scripts/benchmark_gold_dedup.py) chama a função
-`_lineage_record` usada na Gold. Cada par lê os mesmos dois CSVs derivados,
+`lineage_record` usada na Gold. Cada par lê os mesmos dois CSVs derivados,
 ordena os campos pelo cabeçalho, serializa os valores, calcula o SHA-256 e
 verifica a linhagem linha a linha. O registro Silver é representado apenas
 pelo hash da fonte e pela posição da linha.
 
-- **Controle.** A chamada de inserção sempre sinaliza uma linha nova, sem
+- **Controle.** O controle trata cada linha como nova, sem
   acessar o SQLite. Isso mede o trabalho comum e mantém todas as linhas.
-- **SQLite.** Cada repetição cria um banco vazio em disco com a mesma chave
-  `(hash, raw)` da Gold. Para cada cópia, o teste confere o hash e a posição
+- **SQLite.** Cada repetição cria um banco vazio em disco com a chave
+  original `(hash, raw)` da Gold. Para cada cópia, o teste confere o hash e a posição
   da ocorrência mantida com base nas posições conhecidas dos dois CSVs.
 
 O cronômetro exclui a verificação do lote, a geração das entradas, a criação e
@@ -232,7 +230,7 @@ linhas de cada grupo. São amostras determinísticas, sem sorteio.
 uv run --locked python scripts/benchmark_gold_dedup.py --synthetic --output data/gold-dedup/demo
 
 $id = "aa59b240dd85dd87f5e4fa33be742d5d8279f1a76195de083c48beff53364f0d"
-$batch = "data/bts-2025/annual-01/gold/$id-v2"
+$batch = "data/bts-2025/production-01/gold/$id-v2"
 uv run --locked python scripts/benchmark_gold_dedup.py --batch $batch --rows 10000 100000 --overlap 0 1 10 50 100 --repeat 3 --output data/gold-dedup/bts-2025-01
 uv run --locked python scripts/benchmark_gold_dedup.py --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/bts-2025-500k
 ```
@@ -255,12 +253,12 @@ coincidirem. Linhas distintas podem compartilhar a chave.
 
 Repetimos os 11 cenários com os mesmos hashes de entrada. Cada cenário
 alterna a ordem dos métodos em três pares. A economia é a mediana de
-SQLite atual menos compacto em cada par. O tempo inclui a descarga do buffer
+SQLite original menos compacto em cada par. O tempo inclui a descarga do buffer
 do arquivo auxiliar. O espaço lógico do compacto soma o banco e esse arquivo,
 sem os diários do SQLite. A última coluna mede os bytes lidos para confirmar
 candidatos, inclusive em cache. Todos os tamanhos estão em MB decimais.
 
-| Entradas | Sobreposição | Atual (s) | Compacto (s) | Economia (s) | Atual (MB) | Compacto (MB) | Releitura (MB) |
+| Entradas | Sobreposição | Referência (s) | Compacto (s) | Economia (s) | Referência (MB) | Compacto (MB) | Releitura (MB) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 10.000 | 0% | 0,441 | 0,252 | 0,196 | 16,41 | 7,51 | 0,00 |
 | 10.000 | 1% | 0,441 | 0,232 | 0,207 | 16,29 | 7,49 | 0,03 |
@@ -284,8 +282,8 @@ A origem e a posição de cada ocorrência mantida coincidiram nos 33 pares.
 Também conferimos a linhagem contra a Gold em três amostras de 1.000 linhas
 com 0%, 10% e 100% de sobreposição. Os [testes](../../tests/test_benchmark_gold_dedup.py)
 forçam candidatos diferentes sob a mesma chave e verificam a rejeição de
-leituras truncadas. O ganho se limita ao experimento isolado. A Gold de
-produção permanece igual e o tempo anual com esse índice ainda é desconhecido.
+leituras truncadas. O ganho se limita ao experimento isolado. O tempo anual com esse
+índice ainda é desconhecido.
 
 Para repetir, use o mesmo `$batch` definido acima e pastas novas. Os JSONs
 registram `payload_comparisons`, `payload_read_bytes`, `payload_bytes` e
@@ -325,9 +323,9 @@ antes da medição. Os dois tempos incluem a leitura dos CSVs, a validação da
 linhagem e a criação do banco quando necessário. A coluna de verificação
 mostra em milissegundos a mediana da parcela do tempo da alternativa usada para decidir
 o caminho. A última coluna é a mediana das três diferenças pareadas em
-segundos (atual menos alternativa). Valores negativos indicam perda de tempo.
+segundos (referência menos alternativa). Valores negativos indicam perda de tempo.
 
-| Entradas | Sobreposição | Caminho | Verificação (ms) | Atual (s) | Alternativa (s) | Economia (s) |
+| Entradas | Sobreposição | Caminho | Verificação (ms) | Referência (s) | Alternativa (s) | Economia (s) |
 | ---: | ---: | --- | ---: | ---: | ---: | ---: |
 | 10.000 | 0% | Sem índice | 3,18 | 0,455 | 0,061 | 0,394 |
 | 10.000 | 1% | SQLite | 3,57 | 0,459 | 0,468 | 0,011 |
@@ -363,8 +361,8 @@ uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch
 O [benchmark combinado](../../scripts/benchmark_gold_combined.py) mede a mesma
 leitura de CSV e conferência de linhagem com três estratégias.
 
-- **A** usa o SQLite atual em todas as linhas.
-- **B** verifica a cobertura e usa o SQLite atual se precisar comparar linhas.
+- **A** usa o SQLite original em todas as linhas.
+- **B** verifica a cobertura e usa o SQLite original se precisar comparar linhas.
 - **C** faz a mesma verificação e usa o índice compacto com confirmação exata
   quando a comparação é necessária.
 
@@ -512,7 +510,7 @@ Ele permaneceu no lote e ficou fora do denominador desse indicador.
 
 ```powershell
 uv sync --locked
-uv run --locked python scripts/benchmark_year.py --year 2025 --inputs data/bts-2025 --output data/bts-2025/annual-01 --repeat 5
+uv run --locked python scripts/benchmark_year.py --year 2025 --inputs data/bts-2025 --output data/bts-2025/production-01 --repeat 5
 ```
 
 | Mês (ZIP) | Registros | SHA-256 do CSV |
@@ -539,8 +537,16 @@ uv run --locked python scripts/benchmark_year.py --year 2025 --inputs data/bts-2
 | --- | --- |
 | `environment.json` | Início em UTC, ano, plataforma, Python, pacotes, núcleos e memória RAM |
 | `fresh.json`, `replay.json` | Tempo decorrido, tempo de CPU, E/S do processo, memória e arquivos SQLite temporários por amostragem, pontos de execução, histórico e etapas do catálogo |
+| `strategy.json` | Decisão da Gold, cobertura, comparações, bytes do arquivo auxiliar e contagens do lote |
+| `comparison.json` | Verificação opcional de equivalência e medições das duas execuções |
 | `audit.json` | Tempo de auditoria, ID do lote, cobertura mensal, verificações de aeroportos, qualidade e populações de atraso |
 | `queries.json` | Tempo de abertura da sessão verificada, quantidade de grupos, tempos individuais e medianas |
+
+No caminho direto, a Gold não abre o SQLite. Nesse caso, o amostrador omite
+`gold_peak_temp_db_bytes` e a comparação mostra `null`. A decisão em
+`strategy.json` e o [teste do diretório temporário](../../tests/test_gold_dedup.py)
+explicam os 0 bytes da versão integrada. Uma amostra ausente, por si só, não
+comprova que um arquivo nunca existiu.
 
 A cada amostra, o monitor registra o ponto mais interno do código do AeroFlow na
 pilha de chamadas da thread do pipeline e espera 250 ms. As contagens ajudam a

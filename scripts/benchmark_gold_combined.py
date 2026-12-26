@@ -16,6 +16,7 @@ from typing import Any
 import psutil
 import pyarrow as pa
 
+from aeroflow.gold.dedup import SilverEvidence, check_coverage
 from aeroflow.infrastructure.checksum import calculate_sha256
 from scripts import benchmark_gold_dedup as dedup
 
@@ -33,7 +34,7 @@ def run_one(
     case: dedup.Fixture,
     folder: Path,
     mode: dedup.Mode,
-    evidence: list[dedup.SilverEvidence],
+    evidence: list[SilverEvidence],
 ) -> Trial:
     measurement = dedup.measure(case, folder, mode, evidence)
     if sys.platform == "win32":
@@ -72,8 +73,7 @@ def compare(case: dedup.Fixture, folder: Path, repeat: int) -> dict[str, Any]:
     ):
         if (
             calculate_sha256(path) != digest
-            or dedup.SilverEvidence.verified(source.path.parent, digest, case.size)
-            != source
+            or dedup.verified_evidence(source.path.parent, digest, case.size) != source
         ):
             raise ValueError("Fixture changed during measurement")
     if silver_hashes != [calculate_sha256(s.path) for s in evidence]:
@@ -135,7 +135,7 @@ def benchmark(
             "rows": rows,
             "overlap_percent": overlaps,
             "repeat": repeat,
-            "batch_coverage": asdict(dedup.check_coverage(sources)),
+            "batch_coverage": asdict(check_coverage(sources)),
         },
     )
     for n in rows:

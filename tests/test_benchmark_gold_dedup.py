@@ -1,20 +1,19 @@
 import csv
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
-from io import BytesIO
 from statistics import median
 
 import pyarrow.parquet as pq
 import pytest
 
-from aeroflow.gold import prepare
+from aeroflow.gold import dedup, prepare
 from aeroflow.gold.quality import quality_report
 from aeroflow.gold.query import summarize
+from aeroflow.infrastructure.observability import listen
 from aeroflow.pipeline import PipelineInput, run_pipeline_many
 from aeroflow.validation.profile import FLIGHT_COLUMNS
-from aeroflow.validation.silver import verify_silver
 from scripts import benchmark_gold_combined as combined
 from scripts import benchmark_gold_dedup as bench
 
@@ -60,35 +59,13 @@ def test_paired_measurements_and_cleanup(tmp_path, compact):
         bench.benchmark(None, output, [200], [0], 1)
 
 
-def test_compact_index_confirms_each_candidate_and_preserves_first_source():
-    with closing(sqlite3.connect(":memory:")) as db, BytesIO() as payload:
-        index = bench.CompactIndex(db, payload)
-        key = b"same key for different rows"
-        first, second, third = '["café"]', '["cafe"]', '["cafe "]'
-        assert index.find_or_add(key, first, "A", 1) is None
-        assert index.find_or_add(key, second, "A", 2) is None
-        assert index.find_or_add(key, first, "B", 3) == ("A", 1)
-        assert index.find_or_add(b"other", third, "B", 4) is None
-        assert index.find_or_add(key, second, "B", 5) == ("A", 2)
-        assert payload.getvalue() == (first + second + third).encode()
-
-
-def test_compact_index_rejects_truncated_candidate():
-    with closing(sqlite3.connect(":memory:")) as db, BytesIO() as payload:
-        index = bench.CompactIndex(db, payload)
-        index.find_or_add(b"key", '["a"]', "A", 1)
-        payload.truncate(2)
-        with pytest.raises(ValueError, match="Truncated"):
-            index.find_or_add(b"key", '["a"]', "B", 1)
-
-
 def test_shared_index_key_does_not_change_lineage(tmp_path, monkeypatch):
-    find_or_add = bench.CompactIndex.find_or_add
+    find_or_add = dedup.CompactIndex.find_or_add
 
     def use_one_key(index, digest, raw, source, row):
         return find_or_add(index, b"one bucket", raw, source, row)
 
-    monkeypatch.setattr(bench.CompactIndex, "find_or_add", use_one_key)
+    monkeypatch.setattr(dedup.CompactIndex, "find_or_add", use_one_key)
     case = bench.make_fixture(tmp_path, [], 20, 50)
     result = bench.measure(case, tmp_path, "compact")
     assert result.retained == 15
@@ -158,21 +135,10 @@ def test_combined_benchmark_rotates_order_and_reconciles_costs(tmp_path):
         combined.benchmark(batch, output, [12], [50], 1)
 
 
-def build_with_index(monkeypatch, sources, root, index):
-    # Exercise the real Gold writer with only its per-row lookup replaced.
-    with (
-        monkeypatch.context() as patch,
-        closing(sqlite3.connect(":memory:")) as db,
-        BytesIO() as payload,
-    ):
-        compact = bench.CompactIndex(db, payload) if index == "compact" else None
-
-        def lookup(seen, record, values, indices):
-            connection = {"direct": None, "compact": compact, "sqlite": seen}[index]
-            return bench.lineage_record(connection, record, values, indices)
-
-        patch.setattr(prepare, "_lineage_record", lookup)
-        return prepare.prepare_gold(sources, root)
+@contextmanager
+def reference_index(stage, sources):
+    with closing(sqlite3.connect(":memory:")) as db:
+        yield bench.ReferenceIndex(db)
 
 
 @pytest.mark.parametrize(
@@ -184,43 +150,28 @@ def build_with_index(monkeypatch, sources, root, index):
         ([1, 1, 13], [1, 2], False, "row", "shared_date"),
     ],
 )
-def test_combined_paths_match_published_gold(
+def test_production_matches_original_sqlite(
     tmp_path, monkeypatch, left, right, duplicate, prefix, reason
 ):
     inputs = [
         make_input(tmp_path / "first.csv", left, duplicate=duplicate),
         make_input(tmp_path / "second.csv", right, reverse=True, prefix=prefix),
     ]
-    original = run_pipeline_many(inputs, tmp_path / "original")
-    evidence = []
-    for source in original.sources:
-        digest = source.bronze.stem
-        counts = verify_silver(source.silver, digest)["counts"]
-        evidence.append(
-            bench.SilverEvidence(
-                source.silver / "silver.parquet",
-                digest,
-                counts["silver"],
-                counts["exact_duplicate_rows"],
-            )
-        )
-    decision = bench.check_coverage(evidence)
-    assert decision.decision == reason
-    for mode in ("coverage", "combined"):
-        index = bench.index_for(mode, decision)
-        actual = build_with_index(monkeypatch, original.sources, tmp_path / mode, index)
+    decisions = []
 
-        assert actual.name == original.gold.name
-        assert (
-            prepare.verify_gold(actual)["source_counts"]
-            == prepare.verify_gold(original.gold)["source_counts"]
-        )
-        for name in ("facts.parquet", "lineage.parquet", "quarantine.parquet"):
-            assert pq.read_table(actual / name).equals(
-                pq.read_table(original.gold / name)
-            )
-        assert quality_report(actual) == quality_report(original.gold)
-        assert summarize(actual, ("month",)) == summarize(original.gold, ("month",))
+    def capture(name, fields):
+        if name == "gold.deduplication":
+            decisions.append((fields["decision"], fields["index"]))
+
+    with listen(capture):
+        result = run_pipeline_many(inputs, tmp_path / "production")
+    assert decisions == [(reason, "direct" if reason == "disjoint" else "compact")]
+
+    monkeypatch.setattr(prepare, "batch_index", reference_index)
+    reference = prepare.prepare_gold(result.sources, tmp_path / "reference")
+    assert prepare.verify_gold(result.gold) == prepare.verify_gold(reference)
+    assert quality_report(result.gold) == quality_report(reference)
+    assert summarize(result.gold, ("month",)) == summarize(reference, ("month",))
 
 
 def test_combined_interruption_preserves_previous_gold(tmp_path, monkeypatch):
@@ -231,23 +182,23 @@ def test_combined_interruption_preserves_previous_gold(tmp_path, monkeypatch):
     baseline = run_pipeline_many(inputs, tmp_path / "original")
     prior = prepare.verify_gold(baseline.gold)
     output = tmp_path / "interrupted"
-    find_or_add = bench.CompactIndex.find_or_add
+    find_or_add = dedup.CompactIndex.find_or_add
 
     def interrupted(index, key, raw, source, row):
         if row == 2:
             raise OSError("Interrupted during indexing")
         return find_or_add(index, key, raw, source, row)
 
-    monkeypatch.setattr(bench.CompactIndex, "find_or_add", interrupted)
+    monkeypatch.setattr(dedup.CompactIndex, "find_or_add", interrupted)
     with pytest.raises(OSError, match="Interrupted during indexing"):
-        build_with_index(monkeypatch, baseline.sources, output, "compact")
+        prepare.prepare_gold(baseline.sources, output)
     assert not (output / baseline.gold.name).exists()
     assert not list(output.glob(f"{prepare.BATCH_STAGE}*"))
     assert prepare.verify_gold(baseline.gold) == prior
 
 
 def test_incomplete_evidence_requires_exact_lookup():
-    decision = bench.check_coverage([])
+    decision = dedup.check_coverage([])
     assert bench.index_for("combined", decision) == "compact"
     assert bench.index_for("coverage", decision) == "sqlite"
     with pytest.raises(ValueError, match="Missing coverage"):
@@ -356,7 +307,7 @@ def test_shared_date_without_exact_copies_uses_index(tmp_path, mode):
     case = bench.make_fixture(tmp_path, bench.verified_inputs(original.gold), 12, 0)
     evidence = bench.fixture_evidence(case, tmp_path)
     result = bench.measure(case, tmp_path, mode, evidence)
-    assert result.coverage == bench.Coverage("shared_date", 1, 1)
+    assert result.coverage == dedup.Coverage("shared_date", 1, 1)
     assert result.retained == 12
     assert result.sqlite_bytes > 0
     assert (result.payload_bytes > 0) == (mode == "combined")
@@ -374,17 +325,16 @@ def test_disjoint_dates_with_internal_copies_require_full_matching(tmp_path):
         tmp_path / "original",
     )
     evidence = [
-        bench.SilverEvidence.verified(s.silver, s.bronze.stem, 6)
-        for s in original.sources
+        bench.verified_evidence(s.silver, s.bronze.stem, 6) for s in original.sources
     ]
-    assert bench.check_coverage(evidence) == bench.Coverage("internal_duplicate", 2, 0)
+    assert dedup.check_coverage(evidence) == dedup.Coverage("internal_duplicate", 2, 0)
     # Even a misleading zero in the manifest cannot override the Parquet flags.
     assert (
-        bench.check_coverage([replace(s, duplicates=0) for s in evidence]).decision
+        dedup.check_coverage([replace(s, duplicates=0) for s in evidence]).decision
         == "internal_duplicate"
     )
-    assert bench.check_coverage([replace(evidence[0], rows=7)]).decision == "incomplete"
-    assert bench.check_coverage([]).decision == "incomplete"
+    assert dedup.check_coverage([replace(evidence[0], rows=7)]).decision == "incomplete"
+    assert dedup.check_coverage([]).decision == "incomplete"
 
 
 def test_coverage_rejects_corrupt_silver_before_measurement(tmp_path):
@@ -394,7 +344,7 @@ def test_coverage_rejects_corrupt_silver_before_measurement(tmp_path):
     )
     source = original.sources[0]
     with pytest.raises(ValueError, match="differ from the Gold batch"):
-        bench.SilverEvidence.verified(source.silver, source.bronze.stem, 6, {})
+        bench.verified_evidence(source.silver, source.bronze.stem, 6, {})
     (source.silver / "silver.parquet").write_bytes(b"changed")
     with pytest.raises(ValueError, match="checksum mismatch"):
         bench.benchmark(
@@ -413,7 +363,7 @@ def test_corrupt_bronze_fails_before_measurement(tmp_path):
 
 
 def test_incorrect_lineage_fails_even_with_correct_totals(tmp_path, monkeypatch):
-    original = bench._lineage_record
+    original = bench.lineage_record
 
     def wrong_winner(*args):
         row = original(*args)
@@ -421,7 +371,7 @@ def test_incorrect_lineage_fails_even_with_correct_totals(tmp_path, monkeypatch)
             row["retained_source_row"] = 0
         return row
 
-    monkeypatch.setattr(bench, "_lineage_record", wrong_winner)
+    monkeypatch.setattr(bench, "lineage_record", wrong_winner)
     output = tmp_path / "results"
     with pytest.raises(ValueError, match="Incorrect lineage"):
         bench.benchmark(None, output, [20], [50], 1)

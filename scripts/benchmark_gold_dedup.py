@@ -1,4 +1,4 @@
-"""Compare Gold's SQLite deduplication with isolated experimental alternatives."""
+"""Compare the original SQLite index with Gold's exact lookup strategies."""
 
 import argparse
 import csv
@@ -9,26 +9,32 @@ import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime
-from itertools import combinations, count, zip_longest
+from datetime import UTC, datetime
+from itertools import count, zip_longest
 from pathlib import Path
 from statistics import median
 from time import perf_counter, process_time
-from typing import Any, BinaryIO, Literal, cast
+from typing import Literal
 
 import psutil
-import pyarrow.compute as pc
-import pyarrow.parquet as pq
 
 from aeroflow.contract_versions import CURRENT_SILVER_VERSION
-from aeroflow.gold.prepare import _lineage_record, verify_gold
+from aeroflow.gold.dedup import (
+    CompactIndex,
+    Coverage,
+    RowIndex,
+    SilverEvidence,
+    check_coverage,
+    lineage_record,
+)
+from aeroflow.gold.prepare import verify_gold
 from aeroflow.infrastructure.catalog import DIGEST
 from aeroflow.infrastructure.checksum import calculate_sha256
 from aeroflow.ingestion.bronze import verify_bronze
 from aeroflow.ingestion.local import ingest_local
 from aeroflow.validation.silver import build_silver, read_flight_header, verify_silver
 
-# Mirror _prepare's private, temporary schema. Keep the normal SQLite defaults.
+# Preserve the historical SQLite schema and defaults for baseline measurements.
 SCHEMA = "CREATE TABLE seen (hash BLOB, raw TEXT, source TEXT, row INTEGER, PRIMARY KEY(hash, raw))"
 type Rows = Iterator[list[str]]
 type Alternative = Literal["control", "compact", "coverage"]
@@ -36,153 +42,50 @@ type Mode = Literal["sqlite", "combined"] | Alternative
 
 
 class NoIndex:
-    """Let _lineage_record do all its normal preparation and report every row as new."""
+    """Keep serialization and hashing in the control, skipping only the lookup."""
 
-    rowcount = 1
-
-    def execute(self, sql: str, parameters: tuple[object, ...]) -> NoIndex:
-        if not sql.startswith("INSERT OR IGNORE INTO seen "):
-            raise ValueError("Unexpected SQL in the no-index control")
-        return self
-
-
-class CompactIndex:
-    """Adapt Gold's two SQL calls to a non-unique index and an append-only payload."""
-
-    def __init__(self, db: sqlite3.Connection, payload: BinaryIO):
-        self.db = db
-        self.payload = payload
-        self.end = 0
-        self.read_bytes = 0
-        self.comparisons = 0
-        self._winner: tuple[str, int] | None = None
-        self._reading = False
-        db.execute(
-            "CREATE TABLE seen (pos INTEGER PRIMARY KEY, hash BLOB NOT NULL, "
-            "size INTEGER NOT NULL, source TEXT NOT NULL, row INTEGER NOT NULL)"
-        )
-        db.execute("CREATE INDEX by_hash ON seen(hash)")
-
-    def find_or_add(
-        self, digest: bytes, raw: str, source: str, row: int
-    ) -> tuple[str, int] | None:
-        data = raw.encode("utf-8")
-        candidates = self.db.execute(
-            "SELECT pos, size, source, row FROM seen WHERE hash=?", (digest,)
-        )
-        for pos, size, original_source, ordinal in candidates:
-            self._reading = True
-            self.payload.seek(pos)
-            stored = self.payload.read(size)
-            if len(stored) != size:
-                raise ValueError("Truncated compact index payload")
-            self.read_bytes += size
-            self.comparisons += 1
-            if stored == data:
-                return original_source, ordinal
-
-        if self._reading:
-            self.payload.seek(self.end)
-            self._reading = False
-        if self.payload.write(data) != len(data):
-            raise OSError("Incomplete compact index write")
-        self.db.execute(
-            "INSERT INTO seen VALUES (?, ?, ?, ?, ?)",
-            (self.end, digest, len(data), source, row),
-        )
-        self.end += len(data)
+    def find_or_add(self, digest: bytes, raw: bytes, source: str, row: int) -> None:
         return None
 
-    # Keep canonicalization, hashing and lineage construction in _lineage_record.
-    def execute(
-        self, sql: str, parameters: tuple[bytes, str, str, int] | tuple[bytes, str]
-    ) -> CompactIndex:
-        if (
-            sql == "INSERT OR IGNORE INTO seen VALUES (?, ?, ?, ?)"
-            and len(parameters) == 4
-        ):
-            self._winner = self.find_or_add(*parameters)
-        elif (
-            sql != "SELECT source, row FROM seen WHERE hash=? AND raw=?"
-            or len(parameters) != 2
-        ):
-            raise ValueError("Unexpected SQL in the compact index experiment")
-        return self
 
-    @property
-    def rowcount(self) -> int:
-        return int(self._winner is None)
+class ReferenceIndex:
+    """Original composite primary key, retained for benchmarking only."""
 
-    def fetchone(self) -> tuple[str, int]:
-        if self._winner is None:
-            raise ValueError("No exact match for the current row")
-        return self._winner
+    def __init__(self, db: sqlite3.Connection):
+        db.execute(SCHEMA)
+        self.db = db
 
-
-@dataclass(frozen=True)
-class SilverEvidence:
-    path: Path
-    digest: str
-    rows: int
-    duplicates: int
-
-    @classmethod
-    def verified(
-        cls,
-        folder: Path,
-        digest: str,
-        rows: int,
-        artifacts: Mapping[str, str] | None = None,
-    ) -> SilverEvidence:
-        manifest = verify_silver(folder, digest)
-        if artifacts is not None and manifest["artifacts_sha256"] != artifacts:
-            raise ValueError("Silver artifacts differ from the Gold batch")
-        counts = manifest["counts"]
-        if counts["silver"] != rows or counts["quarantine"]:
-            raise ValueError("Expected a fully accepted sample of the specified size")
-        return cls(
-            folder / "silver.parquet", digest, rows, counts["exact_duplicate_rows"]
+    def find_or_add(
+        self, digest: bytes, raw: bytes, source: str, row: int
+    ) -> tuple[str, int] | None:
+        text = raw.decode("utf-8")
+        inserted = self.db.execute(
+            "INSERT OR IGNORE INTO seen VALUES (?, ?, ?, ?)",
+            (digest, text, source, row),
         )
+        if inserted.rowcount == 1:
+            return None
+        first, ordinal = self.db.execute(
+            "SELECT source, row FROM seen WHERE hash=? AND raw=?", (digest, text)
+        ).fetchone()
+        return first, ordinal
 
 
-@dataclass(frozen=True)
-class Coverage:
-    decision: str
-    distinct_dates: int
-    overlapping_pairs: int
-
-
-def check_coverage(sources: list[SilverEvidence]) -> Coverage:
-    """Only verified, disjoint sources with no internal copies may skip the index."""
-    dates: list[set[date]] = []
-    duplicates = False
-    if not sources:
-        return Coverage("incomplete", 0, 0)
-    for source in sources:
-        days: set[date] = set()
-        rows = 0
-        duplicates |= source.duplicates > 0
-        with pq.ParquetFile(source.path) as parquet:
-            for batch in parquet.iter_batches(
-                columns=["FlightDate", "is_exact_duplicate", "source_sha256"]
-            ):
-                if any(col.null_count for col in batch.columns):
-                    return Coverage("incomplete", 0, 0)
-                if pc.unique(batch.column("source_sha256")).to_pylist() != [
-                    source.digest
-                ]:
-                    raise ValueError("Silver record provenance mismatch")
-                days.update(pc.unique(batch.column("FlightDate")).to_pylist())
-                duplicates |= bool(pc.any(batch.column("is_exact_duplicate")).as_py())
-                rows += batch.num_rows
-        if rows != source.rows or not days:
-            return Coverage("incomplete", 0, 0)
-        dates.append(days)
-    overlaps = sum(not a.isdisjoint(b) for a, b in combinations(dates, 2))
-    reason = "shared_date" if overlaps else "disjoint"
-    if duplicates:
-        reason = "internal_duplicate"
-    return Coverage(reason, len(set.union(*dates)), overlaps)
+def verified_evidence(
+    folder: Path,
+    digest: str,
+    rows: int,
+    artifacts: Mapping[str, str] | None = None,
+) -> SilverEvidence:
+    manifest = verify_silver(folder, digest)
+    if artifacts is not None and manifest["artifacts_sha256"] != artifacts:
+        raise ValueError("Silver artifacts differ from the Gold batch")
+    counts = manifest["counts"]
+    if counts["silver"] != rows or counts["quarantine"]:
+        raise ValueError("Expected a fully accepted sample of the specified size")
+    return SilverEvidence(
+        folder / "silver.parquet", digest, rows, counts["exact_duplicate_rows"]
+    )
 
 
 def verified_population(
@@ -208,7 +111,7 @@ def verified_population(
                 batch.parent.parent / "silver" / f"{digest}-v{CURRENT_SILVER_VERSION}"
             )
             evidence.append(
-                SilverEvidence.verified(
+                verified_evidence(
                     folder,
                     digest,
                     manifest["source_counts"][digest]["silver"],
@@ -319,29 +222,11 @@ def fixture_evidence(case: Fixture, folder: Path) -> list[SilverEvidence]:
         if bronze.stem != digest:
             raise ValueError("Fixture changed during ingestion")
         silver = build_silver(bronze, folder / "silver")
-        sources.append(SilverEvidence.verified(silver, digest, case.size))
+        sources.append(verified_evidence(silver, digest, case.size))
     return sources
 
 
-def lineage_record(
-    connection: sqlite3.Connection | None,
-    record: dict[str, Any],
-    values: list[str],
-    indices: list[int],
-) -> dict[str, Any]:
-    if connection is not None:
-        return _lineage_record(connection, record, values, indices)
-    if len(values) != len(indices):
-        raise ValueError("Accepted row has inconsistent field count")
-    return dict(
-        record,
-        retained=True,
-        retained_source_sha256=record["source_sha256"],
-        retained_source_row=record["source_row"],
-    )
-
-
-def scan(case: Fixture, connection: sqlite3.Connection | None, *, control: bool) -> int:
+def scan(case: Fixture, lookup: RowIndex | None, *, control: bool) -> int:
     retained = 0
     for digest, path in sorted(
         ((case.left_id, case.left), (case.right_id, case.right))
@@ -353,7 +238,7 @@ def scan(case: Fixture, connection: sqlite3.Connection | None, *, control: bool)
             count = 0
             for count, values in enumerate(reader, start=1):
                 record = {"source_sha256": digest, "source_row": count}
-                result = lineage_record(connection, record, values, indices)
+                result = lineage_record(lookup, record, values, indices)
                 original = digest, count
                 expected = case.winner(digest, count)
                 if control:
@@ -395,9 +280,9 @@ def index_for(
     if mode == "coverage" or mode == "combined":
         if coverage is None:
             raise ValueError("Missing coverage check")
-        if coverage.decision == "disjoint":
-            return "direct"
-        return "compact" if mode == "combined" else "sqlite"
+        if mode == "combined":
+            return coverage.index
+        return "direct" if coverage.index == "direct" else "sqlite"
     return mode
 
 
@@ -412,7 +297,7 @@ def measure(
     db = None
     coverage = None
     coverage_seconds = 0.0
-    connection: sqlite3.Connection | None
+    lookup: RowIndex | None
     with ExitStack() as stack:
         # In coverage pairs both timers include any database setup.
         before = process.io_counters()
@@ -427,25 +312,23 @@ def measure(
             coverage_seconds = perf_counter() - start
         index = index_for(mode, coverage)
         if index == "direct":
-            connection = None
+            lookup = None
         elif index == "control":
-            # Only the insert call is intercepted. The production function stays intact.
-            connection = cast(sqlite3.Connection, NoIndex())
+            lookup = NoIndex()
         else:
             db = stack.enter_context(closing(sqlite3.connect(folder / "seen.sqlite3")))
             if index == "compact":
                 payload = stack.enter_context((folder / "rows.bin").open("x+b"))
                 compact = CompactIndex(db, payload)
-                connection = cast(sqlite3.Connection, compact)
+                lookup = compact
             else:
-                db.execute(SCHEMA)
-                connection = db
+                lookup = ReferenceIndex(db)
         if evidence is None:
             # Preserve the original control and compact runs' timing boundary.
             before = process.io_counters()
             cpu_start = process_time()
             start = perf_counter()
-        retained = scan(case, connection, control=mode == "control")
+        retained = scan(case, lookup, control=mode == "control")
         if compact:
             compact.payload.flush()
         elapsed = perf_counter() - start
@@ -652,7 +535,7 @@ if __name__ == "__main__":
     alternatives.add_argument(
         "--compact",
         action="store_true",
-        help="Pair current SQLite with a compact index and exact byte comparison",
+        help="Pair the original SQLite index with compact lookup and exact byte comparison",
     )
     alternatives.add_argument(
         "--coverage",

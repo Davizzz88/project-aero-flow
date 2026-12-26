@@ -7,18 +7,21 @@ from calendar import monthrange
 from contextlib import closing
 from pathlib import Path
 
+import duckdb
 import pytest
 
-from aeroflow.gold import dedup, prepare
+from aeroflow.gold import dedup, lineage, prepare, query, session
 from aeroflow.infrastructure.locking import LockBusy, file_lock
 from aeroflow.infrastructure.observability import listen
 from aeroflow.pipeline import run_pipeline_many
 from aeroflow.validation.profile import FLIGHT_COLUMNS
+from scripts import benchmark_candidate as candidate
 from scripts import benchmark_parallel_silver as parallel
+from scripts import benchmark_query_options as options
 from scripts import benchmark_silver_scale as scale
 from scripts import benchmark_silver_year as integrated
 from scripts.benchmark_year import STEM, benchmark, inputs_for_year
-from scripts.compare_gold_years import compare
+from scripts.compare_gold_years import compare, read
 from scripts.compare_silver_years import compare_years, verify_layers
 
 
@@ -51,6 +54,84 @@ def make_year(directory: Path, *, omit_leap_day: bool = False) -> None:
                         "ArrDelay": "14",
                     }
                 )
+
+
+def test_sequential_candidate_matches_original_on_all_interfaces(tmp_path):
+    make_year(tmp_path)
+    reference = tmp_path / "reference"
+    root = tmp_path / "candidate"
+    benchmark(tmp_path, reference, 2024, 1)
+    candidate.run(tmp_path, root, 2024, 1)
+    candidate.verify(reference, root)
+    report = read(root, "comparison")
+    assert report["interfaces"] == {"python": True, "api": True, "cli": True}
+    assert report["silver"]["matching_parquets"] == 24
+    assert report["counts"]["retained"] == 366
+    assert read(root, "query-memory")["peak_bytes"] > 0
+    assert session.connect_lineage is lineage.connect_lineage
+
+
+def test_candidate_keeps_repeated_keys_and_limits_scope_to_its_batch(tmp_path):
+    make_year(tmp_path)
+    inputs = inputs_for_year(tmp_path, 2024)
+    first = inputs[0].source
+    with first.open(encoding="utf8", newline="") as stream:
+        original = next(csv.DictReader(stream))
+    with first.open("a", encoding="utf8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=FLIGHT_COLUMNS)
+        writer.writerow(original)
+        writer.writerow(dict(original, Tail_Number="OTHER"))
+    root = tmp_path / "trial"
+    batch = run_pipeline_many(inputs[:1], root).gold
+    outside = run_pipeline_many(inputs[1:2], tmp_path / "outside").gold
+    expected = query.summarize(batch, (), filters={"airline": "AA"})
+    assert expected[0]["candidate_repeated_in_selection"] == 1
+    assert expected[0]["exact_duplicates_excluded"] == 1
+    with candidate.analytical_candidate(root) as decisions:
+        query.summarize(outside, ())
+        assert not decisions
+        assert query.summarize(batch, (), filters={"airline": "AA"}) == expected
+        assert decisions == [False]
+    assert query.connect_lineage is lineage.connect_lineage
+
+
+def test_query_profile_matches_reference_and_cleans_up(tmp_path):
+    make_year(tmp_path)
+    batch = run_pipeline_many(
+        inputs_for_year(tmp_path, 2024)[:1], tmp_path / "trial"
+    ).gold
+    original = options.trial(batch, ("month",), "reference")
+    alternative = options.trial(batch, ("month",), "unique")
+    assert original["sha256"] == alternative["sha256"]
+    assert alternative["shortcut"]
+    assert alternative["session"]["peak_bytes"] > 0
+    assert "WINDOW" in original["operator_microseconds"]
+    assert "WINDOW" not in alternative["operator_microseconds"]
+    with pytest.raises(ValueError, match="Unknown query option"):
+        options.trial(batch, (), "unsupported")
+
+
+@pytest.mark.parametrize(
+    ("keys", "unique"),
+    [
+        ([], True),
+        (["a", None, "b"], True),
+        (["a", "b", "a"], False),
+        ([None, None], False),
+    ],
+)
+def test_query_shortcut_requires_unique_partitions_including_null(keys, unique):
+    with duckdb.connect() as db:
+        db.execute("CREATE TABLE lineage (i INTEGER, candidate_flight_key VARCHAR)")
+        if keys:
+            db.executemany("INSERT INTO lineage VALUES (?, ?)", list(enumerate(keys)))
+        db.execute("""CREATE VIEW numbered_lineage AS SELECT *,
+            row_number() OVER (PARTITION BY candidate_flight_key ORDER BY i)
+            AS candidate_position FROM lineage""")
+        sql = "SELECT * FROM numbered_lineage ORDER BY i"
+        expected = db.execute(sql).fetchall()
+        assert options.configure(db, "unique") is unique
+        assert db.execute(sql).fetchall() == expected
 
 
 def test_parallel_selection_respects_measured_peak_reservation_and_tolerance():

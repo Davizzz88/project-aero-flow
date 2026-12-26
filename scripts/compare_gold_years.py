@@ -9,9 +9,7 @@ from aeroflow.contract_versions import CURRENT_GOLD_VERSION
 from aeroflow.gold.prepare import verify_gold
 from aeroflow.gold.session import GoldSession
 from aeroflow.infrastructure.catalog import DIGEST
-from scripts.benchmark_year import save
-
-GROUPINGS = ((), ("month",), ("airline",), ("origin_id", "destination_id"))
+from scripts.benchmark_year import GROUPINGS, save
 
 
 def read(root: Path, name: str) -> dict[str, Any]:

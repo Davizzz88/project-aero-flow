@@ -27,6 +27,7 @@ from aeroflow.pipeline import PipelineInput, run_pipeline_many
 
 STEM = "On_Time_Reporting_Carrier_On_Time_Performance_"
 SAMPLE_SECONDS = 0.25
+GROUPINGS = ((), ("month",), ("airline",), ("origin_id", "destination_id"))
 
 
 def inputs_for_year(directory: Path, year: int) -> list[PipelineInput]:
@@ -114,7 +115,7 @@ def queries(batch: Path, repeat: int) -> dict[str, Any]:
     start = perf_counter()
     with GoldSession(batch) as session:
         results: dict[str, Any] = {"open_seconds": perf_counter() - start}
-        for dims in ((), ("month",), ("airline",), ("origin_id", "destination_id")):
+        for dims in GROUPINGS:
             times = []
             for _ in range(repeat):
                 start = perf_counter()

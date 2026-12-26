@@ -16,11 +16,12 @@ cost of deduplication. The `aeroflow benchmark` command times queries on an exis
 
 ## Interpreting the experiments
 
-**The next comparison should combine date coverage and the compact index.**
-The first technique can skip row comparisons for the 2025 batch. The second
-reduces the cost when comparisons remain necessary. The
+**Date coverage with a compact index is the candidate for annual testing.**
+In the [three-way comparison](#comparing-the-three-configurations), the compact
+index reduced runtime in every pair with copies. Coverage alone would skip
+the index for 2025. The
 [architecture decision](architecture-decisions.md#06--gold-deduplication)
-explains how to test the combination while preserving the current contract.
+records the criteria for preserving the current contract.
 
 | Question | Evidence | Limit |
 | --- | --- | --- |
@@ -28,8 +29,8 @@ explains how to test the combination while preserving the current contract.
 | [What if we need to compare rows?](#option-3--compact-index-with-exact-confirmation) | The compact index reduced median time by 29.0% to 54.9% across the eight scenarios with copies. | The auxiliary file requires space and rereads. Samples with copies reached 100,000 inputs. |
 | [Can we reuse months?](#option-7--incremental-gold) | Adding December took 1.403 s at the median, down from 16.905 s with a full rebuild, by reusing 11 partitions. | The reference rebuild also used partitions. Timing excludes Gold v2 publication. |
 
-The ranges compare medians across three pairs per scenario against each
-experiment's own SQLite reference. Both deduplication experiments used the
+The table's ranges compare medians across three pairs per scenario against each
+experiment's own SQLite reference. The deduplication experiments used the
 same CSVs in separate runs. Each batch takes only one of the proposed paths.
 The gains cannot be added or used to predict full pipeline runtime.
 The annual batch contains no copies and cannot exercise the compact index
@@ -294,6 +295,65 @@ To reproduce, use the `$batch` defined above and fresh directories. See
 ```powershell
 uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch --rows 10000 100000 --overlap 0 1 10 50 100 --repeat 3 --output data/gold-dedup/coverage-2025-01
 uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/coverage-2025-500k
+```
+
+#### Comparing the three configurations
+
+The [combined benchmark](../../scripts/benchmark_gold_combined.py) measures the
+same CSV scan and lineage checks with three strategies.
+
+- **A** uses current SQLite for every row.
+- **B** checks date coverage and uses current SQLite when rows need comparison.
+- **C** runs the same check and uses the compact index with exact confirmation
+  when comparison is necessary.
+
+We reused the 11 isolated scenarios and verified the CSV hashes. Each scenario
+ran in A/B/C, B/C/A and C/A/B order. The table shows medians of three runs
+per configuration. The last two columns follow A/B/C order in decimal MB.
+
+| Input rows | Overlap | A (s) | B (s) | C (s) | Peak RSS (MB) | Temporary files (MB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 0% | 0.463 | 0.064 | 0.063 | 100.6 / 102.4 / 102.5 | 16.4 / 0.0 / 0.0 |
+| 10,000 | 1% | 0.460 | 0.468 | 0.263 | 100.6 / 106.0 / 105.8 | 16.3 / 16.3 / 7.5 |
+| 10,000 | 10% | 0.452 | 0.505 | 0.275 | 100.6 / 106.2 / 105.1 | 15.6 / 15.6 / 7.2 |
+| 10,000 | 50% | 0.404 | 0.416 | 0.276 | 100.4 / 106.2 / 104.6 | 12.3 / 12.3 / 5.6 |
+| 10,000 | 100% | 0.351 | 0.365 | 0.266 | 100.4 / 106.0 / 104.1 | 8.2 / 8.2 / 3.8 |
+| 100,000 | 0% | 6.616 | 0.586 | 0.581 | 100.5 / 118.2 / 118.5 | 163.8 / 0.0 / 0.0 |
+| 100,000 | 1% | 6.571 | 6.614 | 3.473 | 100.9 / 120.4 / 121.3 | 162.9 / 162.9 / 74.8 |
+| 100,000 | 10% | 6.562 | 6.810 | 3.218 | 100.6 / 121.2 / 121.3 | 155.4 / 155.4 / 71.5 |
+| 100,000 | 50% | 5.985 | 5.937 | 2.924 | 100.4 / 121.3 / 121.0 | 122.8 / 122.8 / 56.4 |
+| 100,000 | 100% | 5.339 | 5.194 | 2.643 | 100.6 / 121.0 / 121.2 | 81.8 / 81.8 / 37.6 |
+| 500,000 | 0% | 37.197 | 2.950 | 2.934 | 100.6 / 134.7 / 141.5 | 818.4 / 0.0 / 0.0 |
+
+**With copies**, C took less time than B in 24 of 24 paired comparisons.
+Across the eight scenarios, median time fell by **27.0% to 52.7%** and temporary
+storage by 54.0% to 54.2%. **Without shared dates**, B and C followed the same
+path without an index. With 500,000 inputs, date coverage accounted for
+the **92.1%** reduction from A to C. Peak RSS for C was 40.9 MB higher
+than for A in this sample.
+
+Each measurement uses a fresh process. Timing includes choosing a path and
+setting up an index when needed. It excludes process startup, input preparation
+and verification, and Gold publication. Peak RSS covers the entire process,
+including its libraries. Temporary storage sums logical SQLite pages, active
+database side files and values stored by the compact index before closing.
+It excludes the CSVs and Silver inputs shared by all three options. This
+measurement does not represent peak disk usage.
+
+All 99 runs checked the retained source and position for each row. On independent
+samples, [tests](../../tests/test_benchmark_gold_dedup.py) used the Gold writer
+to compare facts, lineage, quarantine, per-source counts, quality reports and
+monthly summaries. Three BTS samples of 1,000 inputs with 0%, 10% and 100%
+overlap also matched on overall totals and queries by carrier and route.
+These results support testing C in the full pipeline.
+Annual runtime still depends on Parquet reads and writes and contract checks.
+
+Reuse the `$batch` defined above with fresh directories. Each scenario JSON
+includes individual measurements, medians and median paired differences.
+
+```powershell
+uv run --locked python -m scripts.benchmark_gold_combined --batch $batch --rows 10000 100000 --overlap 0 1 10 50 100 --repeat 3 --output data/gold-dedup/combined-2025-01
+uv run --locked python -m scripts.benchmark_gold_combined --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/combined-2025-500k
 ```
 
 #### Option 7 · Incremental Gold

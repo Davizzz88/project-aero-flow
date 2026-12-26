@@ -3,7 +3,7 @@
 # Architecture decisions
 
 Decisions 01 through 05 describe the current local pipeline.
-[Decision 06](#06--gold-deduplication) guides the next performance experiment.
+[Decision 06](#06--gold-deduplication) records the experimental Gold strategy.
 
 [Pipeline](pipeline.md) · [CLI](cli.md) · [REST API](api.md) · [Gold contract](gold-contract.md) · [Quarterly validation](multi-month-validation.md) · [CI](ci.md) · [Observability](observability.md)
 
@@ -156,6 +156,15 @@ unmeasured. Publishing references would require a versioned manifest,
 updated readers and retention of partitions used by older batches. Revisit
 this choice after measuring frequent updates including publication, failure
 recovery and reads of earlier batches.
+
+### Comparison result
+
+In the [three-way comparison](annual-benchmark.md#comparing-the-three-configurations),
+configuration C reduced runtime relative to B in all 24 pairs with copies.
+Both skip the index when coverage permits. The benefit justifies managing
+the extra file in the overlapping scenarios tested. The next validation
+should measure C in the annual pipeline and keep a sample with copies to
+exercise exact comparison.
 
 ### Adoption criteria
 

@@ -3,7 +3,7 @@
 # Decisões de arquitetura
 
 As decisões 01 a 05 descrevem o pipeline local atual. A
-[decisão 06](#06--deduplicação-da-gold) orienta o próximo experimento de desempenho.
+[decisão 06](#06--deduplicação-da-gold) registra a estratégia experimental para a Gold.
 
 [Pipeline](pipeline.md) · [CLI](cli.md) · [API REST](api.md) · [Contrato de Gold](gold-contract.md) · [Validação trimestral](multi-month-validation.md) · [CI](ci.md) · [Observabilidade](observability.md)
 
@@ -170,6 +170,15 @@ ainda sem medição. Publicar referências exigiria definir um manifesto
 versionado, atualizar os leitores e preservar partições usadas por lotes antigos.
 Reavaliar essa escolha quando houver medições de atualizações frequentes
 incluindo publicação, recuperação após falha e leitura de lotes anteriores.
+
+### Resultado da comparação
+
+Na [comparação das três configurações](annual-benchmark.md#comparação-das-três-configurações),
+a alternativa C reduziu o tempo em relação a B nos 24 pares com cópias.
+As duas dispensam o índice quando a cobertura permite. O custo adicional
+de manter o arquivo auxiliar se justifica nos cenários com sobreposição
+testados. A próxima validação deve medir C no pipeline anual e manter uma
+amostra com cópias para exercitar a comparação exata.
 
 ### Critérios para adoção
 

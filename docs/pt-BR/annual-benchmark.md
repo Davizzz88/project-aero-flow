@@ -17,11 +17,12 @@ da deduplicação. O comando `aeroflow benchmark` mede consultas em um lote pron
 
 ## Como interpretar os experimentos
 
-**A próxima comparação deve combinar cobertura temporal e índice compacto.**
-A primeira técnica pode dispensar a comparação de linhas no lote de 2025.
-A segunda reduz o custo nos casos em que a comparação continua necessária.
-A [decisão de arquitetura](architecture-decisions.md#06--deduplicação-da-gold)
-explica como testar essa combinação preservando o contrato atual.
+**A combinação de cobertura temporal e índice compacto é a candidata para o
+teste anual.** Na [comparação das três configurações](#comparação-das-três-configurações),
+o índice compacto reduziu o tempo em todos os pares com cópias. Em 2025, a
+cobertura sozinha dispensaria o índice. A
+[decisão de arquitetura](architecture-decisions.md#06--deduplicação-da-gold)
+registra os critérios para preservar o contrato atual.
 
 | Pergunta | Evidência | Limite |
 | --- | --- | --- |
@@ -29,8 +30,8 @@ explica como testar essa combinação preservando o contrato atual.
 | [E quando precisamos comparar linhas?](#alternativa-3--índice-compacto-com-confirmação-exata) | O índice compacto reduziu o tempo mediano entre 29,0% e 54,9% nos oito cenários com cópias. | O arquivo auxiliar exige espaço e releituras. As amostras com cópias chegaram a 100 mil entradas. |
 | [Podemos reaproveitar meses?](#alternativa-7--gold-incremental) | Adicionar dezembro reduziu o tempo mediano de 16,905 s para 1,403 s ao reaproveitar 11 partições. | A reconstrução de referência também usou partições. A medição exclui a publicação da Gold v2. |
 
-As faixas comparam as medianas de três pares por cenário, cada uma com a sua
-referência SQLite. Os dois experimentos de deduplicação usaram os mesmos CSVs
+As faixas da tabela comparam medianas de três pares por cenário, cada uma com
+a sua referência SQLite. Os experimentos de deduplicação usaram os mesmos CSVs
 em rodadas distintas. Cada lote segue apenas um dos caminhos propostos.
 Os ganhos não se somam e não permitem prever a duração do pipeline completo.
 O lote anual não contém cópias e, sozinho, não exercita o índice compacto
@@ -295,6 +296,67 @@ Para repetir, use `$batch` definido acima e novas pastas. Consulte
 ```powershell
 uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch --rows 10000 100000 --overlap 0 1 10 50 100 --repeat 3 --output data/gold-dedup/coverage-2025-01
 uv run --locked python scripts/benchmark_gold_dedup.py --coverage --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/coverage-2025-500k
+```
+
+#### Comparação das três configurações
+
+O [benchmark combinado](../../scripts/benchmark_gold_combined.py) mede a mesma
+leitura de CSV e conferência de linhagem com três estratégias.
+
+- **A** usa o SQLite atual em todas as linhas.
+- **B** verifica a cobertura e usa o SQLite atual se precisar comparar linhas.
+- **C** faz a mesma verificação e usa o índice compacto com confirmação exata
+  quando a comparação é necessária.
+
+Reutilizamos os 11 cenários dos testes isolados e conferimos os hashes dos
+CSVs. A ordem foi A/B/C, B/C/A e C/A/B em cada cenário. A tabela mostra
+medianas de três execuções por configuração. As duas últimas colunas seguem
+a ordem A/B/C e usam MB decimais.
+
+| Entradas | Sobreposição | A (s) | B (s) | C (s) | Pico de RAM (MB) | Temporários (MB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10.000 | 0% | 0,463 | 0,064 | 0,063 | 100,6 / 102,4 / 102,5 | 16,4 / 0,0 / 0,0 |
+| 10.000 | 1% | 0,460 | 0,468 | 0,263 | 100,6 / 106,0 / 105,8 | 16,3 / 16,3 / 7,5 |
+| 10.000 | 10% | 0,452 | 0,505 | 0,275 | 100,6 / 106,2 / 105,1 | 15,6 / 15,6 / 7,2 |
+| 10.000 | 50% | 0,404 | 0,416 | 0,276 | 100,4 / 106,2 / 104,6 | 12,3 / 12,3 / 5,6 |
+| 10.000 | 100% | 0,351 | 0,365 | 0,266 | 100,4 / 106,0 / 104,1 | 8,2 / 8,2 / 3,8 |
+| 100.000 | 0% | 6,616 | 0,586 | 0,581 | 100,5 / 118,2 / 118,5 | 163,8 / 0,0 / 0,0 |
+| 100.000 | 1% | 6,571 | 6,614 | 3,473 | 100,9 / 120,4 / 121,3 | 162,9 / 162,9 / 74,8 |
+| 100.000 | 10% | 6,562 | 6,810 | 3,218 | 100,6 / 121,2 / 121,3 | 155,4 / 155,4 / 71,5 |
+| 100.000 | 50% | 5,985 | 5,937 | 2,924 | 100,4 / 121,3 / 121,0 | 122,8 / 122,8 / 56,4 |
+| 100.000 | 100% | 5,339 | 5,194 | 2,643 | 100,6 / 121,0 / 121,2 | 81,8 / 81,8 / 37,6 |
+| 500.000 | 0% | 37,197 | 2,950 | 2,934 | 100,6 / 134,7 / 141,5 | 818,4 / 0,0 / 0,0 |
+
+**Com cópias**, C levou menos tempo que B em 24 das 24 comparações pareadas.
+Nos oito cenários, a redução das medianas variou de **27,0% a 52,7%** e a economia de espaço
+temporário variou de 54,0% a 54,2%. **Sem datas compartilhadas**, B e C seguiram
+o mesmo caminho sem índice. Com 500 mil entradas a redução de **92,1%**
+de C em relação a A veio da cobertura temporal. O pico de RAM de C ficou
+40,9 MB acima do de A nessa amostra.
+
+Cada medição usa um processo novo. O tempo inclui decidir o caminho e criar
+o índice quando necessário. Exclui iniciar o processo, preparar e verificar
+as entradas e publicar a Gold. O pico de RAM é o máximo residente do processo
+inteiro, incluindo as bibliotecas. O espaço temporário soma as páginas lógicas
+do SQLite, os arquivos auxiliares ativos do banco e os valores guardados pelo
+índice compacto antes do fechamento. Exclui os CSVs e a Silver comuns às três
+opções. Essa medida não representa o pico de uso do disco.
+
+Em todas as 99 execuções, a origem e a posição mantidas foram conferidas por
+linha. Em amostras independentes, os [testes](../../tests/test_benchmark_gold_dedup.py)
+usaram o gravador da Gold para comparar fatos, linhagem, quarentena, contagens
+por fonte, relatórios de qualidade e resumos mensais. Em três amostras do BTS
+com 1.000 entradas e sobreposições de 0%, 10% e 100%, também conferimos os
+totais e as consultas por companhia e rota. Os resultados justificam testar
+C no pipeline completo. A velocidade anual ainda depende da leitura
+e escrita dos Parquets e das verificações do contrato.
+
+Use o `$batch` definido acima e novas pastas. Cada JSON de cenário inclui as
+medições individuais, as medianas e a mediana das diferenças em cada par.
+
+```powershell
+uv run --locked python -m scripts.benchmark_gold_combined --batch $batch --rows 10000 100000 --overlap 0 1 10 50 100 --repeat 3 --output data/gold-dedup/combined-2025-01
+uv run --locked python -m scripts.benchmark_gold_combined --batch $batch --rows 500000 --overlap 0 --repeat 3 --output data/gold-dedup/combined-2025-500k
 ```
 
 #### Alternativa 7 · Gold incremental

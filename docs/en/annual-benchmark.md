@@ -21,7 +21,15 @@ SQLite migration and the annual run with three workers.
 
 The [sequential candidate validation](#sequential-candidate-validation)
 took **7 min 01 s**. The [final query diagnosis](#final-query-diagnosis)
-explains the uniqueness check used only in the experiment.
+explains the uniqueness check now used by the application.
+
+**Reading this history.** The current pipeline uses the [sequential Silver
+writer and analytical check](architecture-decisions.md#07--bound-silver-index-growth).
+The figures below describe the versions measured at each stage. In particular,
+`production-01` was the Gold C milestone before the Silver changes.
+Replaying a command with today's code measures the current implementation.
+For historical scripts and baselines use the corresponding revision and
+fresh output directories.
 
 ## Annual validation of configuration C
 
@@ -708,8 +716,8 @@ in the shared catalog.
 Neither month contains duplicates or rejected rows. The
 [tests](../../tests/test_benchmark_silver.py) cover these cases, including
 block boundaries, and compare time conversions for every four-digit string.
-The sample and two months cannot predict annual pipeline savings. Production
-code remains unchanged.
+The sample and two months cannot predict annual pipeline savings. Parallelism
+remains experimental.
 
 ### Reproducing the Silver experiments
 
@@ -968,8 +976,8 @@ Annual results come from one run per configuration at different times.
 We did not process multiple five-million-row files concurrently or enforce a
 physical memory limit. Before enabling concurrency outside the experiment,
 size reservations against available RAM and disk, define recovery for orphaned
-directories and integrate worker progress into observability. Production
-code remains unchanged.
+directories and integrate worker progress into observability. Parallelism
+remains experimental.
 
 ### Reproducing the scale tests
 
@@ -1052,7 +1060,7 @@ SQLite if the next block would exceed 700,000 rows or process RSS reaches
 processes files sequentially.
 
 The temporary analytical configuration applies only to this run's Gold
-directory. Application modules remain unchanged. The benchmark, profiler
+directory. This trial preceded production integration. The benchmark, profiler
 and comparator share the same grouping list. The original reference uses
 the unmodified analytical calculation.
 
@@ -1108,8 +1116,11 @@ published batch. Both responses matched all 12 monthly audit results.
 The annual build ran once in Python. Interface checks exclude network latency.
 
 The candidate met the performance and equivalence criteria in this environment.
-Production adoption remains a separate decision. Parallelism stays in the
-backlog. This concludes the performance investigation.
+The sequential implementation was then adopted. After integration we rebuilt
+the largest month (631,428 rows) with the production writer and matched the
+validated Silver manifest excluding creation time and both Parquet hashes.
+We checked the existing annual batch via Python, CLI and the API test client.
+The timing above belongs to the validated trial. Parallelism stays experimental.
 
 ### Reproducing the validation
 

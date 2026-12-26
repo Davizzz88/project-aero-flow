@@ -187,3 +187,37 @@ comuns sem cópias, duplicatas internas e entre fontes, colunas reordenadas
 e quarentena. Outros casos exercitam colisões simuladas e
 [recuperação após falha](../../tests/test_benchmark_year.py). A escolha aparece
 nos [logs](observability.md) e não altera a identidade do lote.
+
+## 07 · Limitar o crescimento dos índices da Silver
+
+**Decisão.** Manter os dois [índices](../../src/aeroflow/validation/silver_index.py)
+em memória por fonte. Antes de cada bloco, migrar os dois conjuntos uma única
+vez para SQLite se o próximo bloco ultrapassar 700.000 registros de entrada
+ou se o processo atingir 512 MiB de RSS. A migração inclui as linhas anteriores
+da quarentena com chaves válidas. Outros trabalhos no mesmo processo podem
+antecipá-la. Um bloco ou a transferência em si podem ultrapassar o gatilho.
+
+**Custo.** Evitamos duas operações de banco por linha elegível nos arquivos
+menores. Arquivos grandes exigem espaço temporário na área de preparação da
+Silver. O [ensaio de escala](annual-benchmark.md#memória-escala-e-paralelismo)
+com 5 milhões de linhas usou 1,22 GB no arquivo principal do SQLite. A Silver
+remove esse arquivo antes de renomear a pasta. O diário de execuções persiste.
+O pipeline de produção continua sequencial.
+
+**Contrato.** As [conversões de formatos comuns do BTS](../../src/aeroflow/validation/silver_rows.py)
+reutilizam o codificador JSON e caches limitados. Valores fora desses formatos
+passam pela validação completa da Silver v7. Ambos os caminhos compartilham as
+regras entre campos. A Silver mantém as repetições de chaves e cópias exatas.
+
+## 08 · Dispensar a janela analítica para chaves únicas
+
+Ao [abrir uma conexão](../../src/aeroflow/gold/lineage.py), o DuckDB confere
+as chaves candidatas do lote verificado inteiro antes dos filtros. Se cada
+partição tiver uma linha, sua posição será 1. Qualquer repetição, inclusive
+duas chaves nulas, preserva a janela ordenada para o lote inteiro.
+A verificação mantém os arquivos Gold intactos e preserva todas as linhas.
+
+O custo é um agrupamento por conexão, compartilhado pelas consultas da sessão.
+Os [quatro perfis de consulta](annual-benchmark.md#diagnóstico-final-das-consultas)
+mostram o ganho para chaves únicas. Com repetições, há o custo da verificação
+e do cálculo completo. O lote deve permanecer imutável durante a sessão.

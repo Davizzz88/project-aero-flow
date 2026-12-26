@@ -28,6 +28,14 @@ have a valid departure time but falls outside the arrival delay calculation.
 The [quarterly validation](docs/en/multi-month-validation.md) includes the
 source CSVs, monthly calculations and quality checks.
 
+## 2025 performance benchmark
+
+The [annual validation](docs/en/annual-benchmark.md#sequential-candidate-validation)
+processed **7,001,619 records** from 12 BTS files in **7 min 01 s**, down
+from 2 h 32 min 16 s on the same machine. All 27 Silver and Gold Parquet
+checksums and 6,965 analytical results matched. The sequential build used
+523 MiB of peak resident memory. The audit and queries were timed separately.
+
 ## Quick start
 
 Install Python 3.14 and [uv](https://docs.astral.sh/uv/). From the project root,

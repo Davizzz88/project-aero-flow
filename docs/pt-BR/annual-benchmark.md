@@ -21,7 +21,14 @@ grandes, migração para SQLite e a rodada anual com três processos de trabalho
 
 A [homologação da candidata sequencial](#homologação-da-candidata-sequencial)
 levou **7 min 01 s**. O [diagnóstico final das consultas](#diagnóstico-final-das-consultas)
-explica a verificação de unicidade usada apenas no experimento.
+explica a verificação de unicidade adotada na aplicação.
+
+**Como ler o histórico.** O pipeline atual usa a [Silver sequencial e a
+verificação analítica](architecture-decisions.md#07--limitar-o-crescimento-dos-índices-da-silver).
+Cada medição descreve a versão daquela etapa. Em particular, `production-01`
+representava a Gold C antes das alterações da Silver. Repetir um comando
+com o código atual mede a implementação atual. Para reproduzir versões
+históricas, use a revisão correspondente e novas pastas de saída.
 
 ## Validação anual da configuração C
 
@@ -981,8 +988,8 @@ O resultado anual vem de uma execução por configuração em horários distinto
 Não medimos vários arquivos de 5 milhões em paralelo nem impusemos um limite
 físico de memória. Antes de ativar a concorrência fora do ensaio, dimensionar
 a reserva conforme a RAM e o disco disponíveis, definir recuperação de pastas
-órfãs e integrar o progresso dos processos à observabilidade. O código de
-produção permanece inalterado.
+órfãs e integrar o progresso dos processos à observabilidade. O paralelismo
+continua experimental.
 
 ### Reprodução dos ensaios de escala
 
@@ -1065,7 +1072,7 @@ linhas ou se o processo atingir 512 MiB. Os ensaios de escala acima exercitam
 os dois gatilhos. O paralelismo entre arquivos ficou fora da candidata.
 
 A configuração analítica é temporária e restrita à Gold da rodada.
-Os módulos da aplicação permanecem inalterados. O benchmark, o perfil e o
+O ensaio precedeu a integração em produção. O benchmark, o perfil e o
 comparador compartilham a mesma lista de agrupamentos. A referência original
 usa o cálculo analítico sem o atalho.
 
@@ -1123,8 +1130,12 @@ da auditoria. A carga anual ocorreu em Python, uma única vez. Os testes
 de interfaces não medem latência de rede.
 
 A candidata atingiu os critérios de desempenho e equivalência neste ambiente.
-A adoção em produção é uma decisão separada. O paralelismo continua no
-backlog. A investigação de desempenho termina aqui.
+Adotamos a implementação sequencial. Após a integração, reprocessamos o
+maior mês (631.428 linhas) com o gravador de produção. O manifesto Silver,
+exceto a data de criação, e os hashes dos dois Parquets coincidiram com a
+homologação. Conferimos o lote anual existente pelo Python, pela CLI e pelo
+cliente de teste da API. Os tempos acima são da homologação. O paralelismo
+continua experimental.
 
 ### Reprodução da homologação
 

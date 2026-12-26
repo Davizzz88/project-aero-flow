@@ -28,6 +28,14 @@ ter um horário de partida válido, mas não entra no cálculo de atraso na
 chegada. A [validação trimestral](docs/pt-BR/multi-month-validation.md)
 apresenta os CSVs de origem, os cálculos mensais e as verificações de qualidade.
 
+## Benchmark de 2025
+
+A [validação anual](docs/pt-BR/annual-benchmark.md#homologação-da-candidata-sequencial)
+processou **7.001.619 registros** de 12 arquivos do BTS em **7 min 01 s**,
+ante 2 h 32 min 16 s na mesma máquina. Os hashes dos 27 Parquets Silver e
+Gold e os 6.965 resultados analíticos coincidiram. A carga sequencial atingiu
+523 MiB de memória residente. Auditoria e consultas foram medidas separadamente.
+
 ## Início rápido
 
 Instale o Python 3.14 e o [uv](https://docs.astral.sh/uv/). Na raiz do projeto,

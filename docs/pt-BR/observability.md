@@ -41,6 +41,10 @@ da abertura do histórico pode ter ID de execução sem ID de tentativa.
   Os eventos de recuperação identificam a tentativa ou tarefa interrompida
   pelo ID anterior. O ID de execução pertence à operação que detectou a interrupção.
 
+Quando os índices da Silver migram para SQLite, o evento `silver.index_spill`
+registra o gatilho (`rows` ou `rss`), as linhas já processadas e o RSS em bytes.
+Fontes mantidas em memória e lotes reutilizados não geram esse evento.
+
 Ao concluir a deduplicação de um lote novo, a Gold emite `gold.deduplication`.
 O campo `index` mostra o caminho direto (`direct`) ou o índice compacto
 (`compact`). O campo `decision` indica datas disjuntas (`disjoint`), data

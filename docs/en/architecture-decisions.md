@@ -172,3 +172,36 @@ copies, duplicates within and across sources, reordered columns and quarantine.
 Other cases exercise simulated collisions and
 [recovery after failure](../../tests/test_benchmark_year.py). The decision appears
 in the [logs](observability.md) and leaves the batch identity unchanged.
+
+## 07 · Bound Silver index growth
+
+**Decision.** Keep the two [indexes](../../src/aeroflow/validation/silver_index.py)
+in memory per source. Before each block, migrate both sets once to SQLite
+if the next block would exceed 700,000 input records or the process has
+reached 512 MiB RSS. This includes earlier quarantine entries with valid
+keys. Memory pressure from other work in the same process can trigger an
+earlier migration. A block or the transfer itself may exceed the trigger.
+
+**Trade-off.** This avoids two database lookups per eligible row on small
+files. Large files need scratch space in Silver staging. The 5 million row
+[scale test](annual-benchmark.md#memory-scale-and-parallelism) used 1.22 GB
+for the main SQLite file. Publication removes it before renaming the directory.
+The run journal remains persistent. The production pipeline stays sequential.
+
+**Contract.** [Canonical BTS conversions](../../src/aeroflow/validation/silver_rows.py)
+reuse a JSON encoder and bounded caches. Unrecognized formats go through
+the full Silver v7 validator. Both paths share cross-field rules. Neither
+a key collision nor an exact match drops a Silver row.
+
+## 08 · Skip the analytical window for unique partitions
+
+When [opening a connection](../../src/aeroflow/gold/lineage.py), DuckDB checks
+the entire verified batch for repeated candidate keys before any filters.
+If every partition has one row, its position must be 1. Any repetition,
+including two null keys, preserves the ordered window across the batch.
+This check neither changes Gold files nor excludes records.
+
+The check costs one grouping per connection. A session amortizes it over its
+queries. The [four query profiles](annual-benchmark.md#final-query-diagnosis)
+show the benefit for unique keys. Repeated keys still incur the check and
+the full calculation. The existing session immutability assumption applies.

@@ -1,10 +1,9 @@
 import csv
-import hashlib
 import json
-import sqlite3
-from collections.abc import Iterator
-from contextlib import ExitStack, closing
+from collections.abc import Callable, Iterator
+from contextlib import closing
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -23,11 +22,11 @@ from aeroflow.infrastructure.runs import (
 )
 from aeroflow.ingestion.bronze import verify_bronze
 from aeroflow.validation.profile import FLIGHT_COLUMNS
+from aeroflow.validation.silver_index import BatchIndex, RowIndex
+from aeroflow.validation.silver_rows import transform
 from aeroflow.validation.silver_schema import (
     QUARANTINE_SCHEMA,
     SILVER_SCHEMA,
-    quarantine_row,
-    validate_row,
 )
 
 
@@ -135,24 +134,6 @@ def build_silver(source: Path, silver_root: Path, *, batch_size: int = 10_000) -
     )
 
 
-def _candidate_key(record: dict[str, Any]) -> str | None:
-    fields = [
-        record["FlightDate"],
-        record["Reporting_Airline"],
-        record["Flight_Number_Reporting_Airline"],
-        record["Origin"],
-        record["Dest"],
-        record["CRSDepTime_minutes"],
-    ]
-
-    if None in fields:
-        return None
-
-    fields[0] = fields[0].isoformat()
-    encoded = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
 def read_flight_header(reader: Iterator[list[str]]) -> list[str]:
     header = next(reader, None)
 
@@ -170,117 +151,88 @@ def read_flight_header(reader: Iterator[list[str]]) -> list[str]:
     return header
 
 
+def write_rows(
+    source: Path,
+    root: Path,
+    digest: str,
+    select_index: Callable[[int, int], RowIndex],
+    *,
+    batch_size: int = 10_000,
+    progress: Callable[[int, int], None] | None = None,
+    convert: Callable[
+        [list[str], tuple[list[str], ...], int, str],
+        Iterator[tuple[bytes, str | None, dict[str, Any]]],
+    ] = transform,
+) -> dict[str, int]:
+    """Write both Parquets in source order and track all input rows."""
+    counts = dict.fromkeys(
+        (
+            "input",
+            "silver",
+            "quarantine",
+            "exact_duplicate_rows",
+            "candidate_key_eligible",
+            "candidate_key_repeated_rows",
+        ),
+        0,
+    )
+    with (
+        source.open(encoding="utf-8-sig", newline="") as stream,
+        pq.ParquetWriter(root / "silver.parquet", SILVER_SCHEMA) as accepted,
+        pq.ParquetWriter(root / "quarantine.parquet", QUARANTINE_SCHEMA) as rejected,
+    ):
+        reader = csv.reader(stream, strict=True)
+        header = read_flight_header(reader)
+        for block in batched(reader, batch_size):
+            index = select_index(counts["input"], len(block))
+            good: list[dict[str, Any]] = []
+            bad: list[dict[str, Any]] = []
+            for row_hash, key, record in convert(
+                header, block, counts["input"] + 1, digest
+            ):
+                duplicate, repeated = index.check(row_hash, key)
+                record.update(
+                    is_exact_duplicate=duplicate,
+                    candidate_flight_key=key,
+                    is_candidate_key_repeated=repeated,
+                )
+                (bad if "reasons" in record else good).append(record)
+                counts["exact_duplicate_rows"] += duplicate
+                counts["candidate_key_eligible"] += key is not None
+                counts["candidate_key_repeated_rows"] += bool(repeated)
+            counts["input"] += len(block)
+            counts["silver"] += len(good)
+            counts["quarantine"] += len(bad)
+            if good:
+                accepted.write_table(pa.Table.from_pylist(good, schema=SILVER_SCHEMA))
+            if bad:
+                rejected.write_table(
+                    pa.Table.from_pylist(bad, schema=QUARANTINE_SCHEMA)
+                )
+            if progress is not None:
+                progress(counts["input"], counts["quarantine"])
+    return counts
+
+
 def _build_batch(
     source: Path,
     destination: Path,
     digest: str,
     stage: Path,
     batch_size: int,
+    *,
+    index: BatchIndex | None = None,
 ) -> dict[str, int]:
     with staging_directory(stage):
-        counts = {
-            "input": 0,
-            "silver": 0,
-            "quarantine": 0,
-            "exact_duplicate_rows": 0,
-            "candidate_key_eligible": 0,
-            "candidate_key_repeated_rows": 0,
-        }
-
-        with ExitStack() as stack:
-            file = stack.enter_context(source.open(encoding="utf-8-sig", newline=""))
-            reader = csv.reader(file, strict=True)
-            header = read_flight_header(reader)
-
-            silver = stack.enter_context(
-                pq.ParquetWriter(stage / "silver.parquet", SILVER_SCHEMA)
+        with closing(index or BatchIndex(stage)) as active:
+            counts = write_rows(
+                source,
+                stage,
+                digest,
+                active.select,
+                batch_size=batch_size,
+                progress=checkpoint,
             )
-            quarantine = stack.enter_context(
-                pq.ParquetWriter(stage / "quarantine.parquet", QUARANTINE_SCHEMA)
-            )
-            seen = stack.enter_context(
-                closing(sqlite3.connect(stage / "duplicates.sqlite3"))
-            )
-            seen.execute("CREATE TABLE seen (digest BLOB PRIMARY KEY)")
-            seen.execute("CREATE TABLE candidate_keys (digest TEXT PRIMARY KEY)")
-            good: list[dict[str, Any]] = []
-            bad: list[dict[str, Any]] = []
-
-            def flush() -> None:
-                if good:
-                    silver.write_table(pa.Table.from_pylist(good, schema=SILVER_SCHEMA))
-                    good.clear()
-
-                if bad:
-                    quarantine.write_table(
-                        pa.Table.from_pylist(bad, schema=QUARANTINE_SCHEMA)
-                    )
-                    bad.clear()
-                checkpoint(counts["input"], counts["quarantine"])
-
-            for row_number, values in enumerate(reader, start=1):
-                counts["input"] += 1
-                raw_json = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
-                row_hash = hashlib.sha256(raw_json.encode("utf-8")).digest()
-                duplicate = (
-                    seen.execute(
-                        "INSERT OR IGNORE INTO seen VALUES (?)", (row_hash,)
-                    ).rowcount
-                    == 0
-                )
-
-                counts["exact_duplicate_rows"] += int(duplicate)
-
-                candidate_key = None
-                if len(values) != len(header):
-                    reasons = ["row:column_count_mismatch"]
-                    record = quarantine_row(
-                        {"header": header, "values": values},
-                        row_number,
-                        digest,
-                        reasons,
-                    )
-                else:
-                    raw = dict(zip(header, values, strict=True))
-                    normalized, reasons = validate_row(raw, row_number, digest)
-                    # A quarantined row may still have a complete candidate key.
-                    candidate_key = _candidate_key(normalized)
-                    record = (
-                        quarantine_row(raw, row_number, digest, reasons)
-                        if reasons
-                        else normalized
-                    )
-
-                repeated_key = None
-
-                if candidate_key is not None:
-                    repeated_key = (
-                        seen.execute(
-                            "INSERT OR IGNORE INTO candidate_keys VALUES (?)",
-                            (candidate_key,),
-                        ).rowcount
-                        == 0
-                    )
-                    counts["candidate_key_eligible"] += 1
-                    counts["candidate_key_repeated_rows"] += int(repeated_key)
-
-                record.update(
-                    is_exact_duplicate=duplicate,
-                    candidate_flight_key=candidate_key,
-                    is_candidate_key_repeated=repeated_key,
-                )
-
-                if reasons:
-                    bad.append(record)
-                    counts["quarantine"] += 1
-                else:
-                    good.append(record)
-                    counts["silver"] += 1
-
-                if len(good) + len(bad) >= batch_size:
-                    flush()
-            flush()
-        (stage / "duplicates.sqlite3").unlink()
 
         if counts["input"] != counts["silver"] + counts["quarantine"]:
             raise RuntimeError("Record counts do not reconcile")

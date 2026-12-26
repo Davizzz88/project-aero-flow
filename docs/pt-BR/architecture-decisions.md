@@ -2,8 +2,7 @@
 
 # Decisões de arquitetura
 
-Estas cinco decisões descrevem o funcionamento atual do pipeline local.
-Cada registro aponta para a implementação e para um teste que demonstra o comportamento.
+A [decisão 06](#06--deduplicação-da-gold) explica como a Gold escolhe a estratégia de deduplicação por lote.
 
 [Pipeline](pipeline.md) · [CLI](cli.md) · [API REST](api.md) · [Contrato de Gold](gold-contract.md) · [Validação trimestral](multi-month-validation.md) · [CI](ci.md) · [Observabilidade](observability.md)
 
@@ -124,3 +123,101 @@ do CSV ou um cabeçalho inválido ainda podem interromper o lote inteiro.
 linhas. Silver aceita quatro, incluindo uma repetição exata, e envia uma para
 a quarentena com vários erros. Contar cada motivo como uma linha rejeitada
 superestimaria a perda.
+
+## 06 · Deduplicação da Gold
+
+**Decisão.** A [Gold](../../src/aeroflow/gold/dedup.py) verifica a cobertura
+de datas (6) e usa o índice compacto com confirmação exata (3) quando há
+possibilidade de cópias. O particionamento mensal (7) segue em avaliação.
+
+No [benchmark anual](annual-benchmark.md#como-interpretar-os-experimentos),
+a Gold consumiu 91,69% do tempo inicial. Ela indexou 7.001.619 linhas e não
+excluiu nenhuma. Os 12 arquivos de 2025 permitem evitar esse trabalho porque
+suas datas são disjuntas e a Silver não indicou duplicatas internas.
+
+### Escolha por lote
+
+A função [prepare_gold](../../src/aeroflow/gold/prepare.py) decide após verificar as fontes,
+consolidar seleções repetidas e verificar se já existe um lote reutilizável.
+CLI, API e Python continuam chamando o mesmo pipeline. Nenhum parâmetro ou
+passo manual adicional é necessário.
+
+| Condição | Comportamento |
+| --- | --- |
+| Já existe um lote válido com a mesma identidade | Reutilizar o lote verificado. |
+| Datas disjuntas entre fontes, sem alertas internos no manifesto e nas linhas da Silver | Cada linha aceita mantém o próprio arquivo e posição. Dispensar o índice. |
+| Data compartilhada, alerta interno ou evidência insuficiente em entradas válidas | Comparar o lote inteiro pelo índice compacto. Manter o arquivo auxiliar apenas durante a execução. |
+| Falha de integridade, procedência, esquema ou leitura | Interromper o processamento e descartar os temporários antes de publicar. |
+
+Uma cópia exata precisa ter a mesma data. Datas iguais só indicam que a
+comparação pode ser necessária. O hash localiza candidatos e a igualdade de
+todos os valores originais alinhados pelo cabeçalho confirma a cópia. A menor
+dupla de hash da fonte e posição continua definindo a ocorrência mantida.
+Ambos os caminhos preservam a quarentena e as verificações de Bronze e Silver
+antes e depois da leitura, conforme o [contrato Gold v2](gold-contract.md).
+
+### Por que separar as partições
+
+O protótipo incremental reaproveitou meses por referências em memória. A
+Gold v2 verifica e [publica o diretório](../../src/aeroflow/infrastructure/runs.py)
+com um manifesto e três Parquets. A [leitura da linhagem](../../src/aeroflow/gold/lineage.py)
+e o [relatório de qualidade](../../src/aeroflow/gold/quality.py) abrem arquivos
+específicos. Consolidar os meses nesses arquivos acrescenta uma reescrita
+ainda sem medição. Publicar referências exigiria definir um manifesto
+versionado, atualizar os leitores e preservar partições usadas por lotes antigos.
+Reavaliar essa escolha quando houver medições de atualizações frequentes
+incluindo publicação, recuperação após falha e leitura de lotes anteriores.
+
+### Evidências e limites
+
+Na [comparação das três configurações](annual-benchmark.md#comparação-das-três-configurações),
+C superou B nos 24 pares com cópias. Ambas dispensam o índice quando a
+cobertura permite. O custo do arquivo auxiliar se justificou nos cenários
+com sobreposição testados.
+
+Na [rodada anual integrada](annual-benchmark.md#validação-anual-da-configuração-c),
+a Gold dispensou o índice nos 12 arquivos de 2025. O pipeline passou de
+2 h 32 min 16 s para 15 min 30 s e preservou os hashes dos três Parquets.
+O pico de RAM amostrado subiu 65,77 MB. O lote anual não mede o desempenho
+do índice compacto em grande escala.
+
+Os [testes de equivalência](../../tests/test_benchmark_gold_dedup.py) comparam
+o resultado com a chave original `(hash, raw)` do SQLite. Incluem datas
+comuns sem cópias, duplicatas internas e entre fontes, colunas reordenadas
+e quarentena. Outros casos exercitam colisões simuladas e
+[recuperação após falha](../../tests/test_benchmark_year.py). A escolha aparece
+nos [logs](observability.md) e não altera a identidade do lote.
+
+## 07 · Limitar o crescimento dos índices da Silver
+
+**Decisão.** Manter os dois [índices](../../src/aeroflow/validation/silver_index.py)
+em memória por fonte. Antes de cada bloco, migrar os dois conjuntos uma única
+vez para SQLite se o próximo bloco ultrapassar 700.000 registros de entrada
+ou se o processo atingir 512 MiB de RSS. A migração inclui as linhas anteriores
+da quarentena com chaves válidas. Outros trabalhos no mesmo processo podem
+antecipá-la. Um bloco ou a transferência em si podem ultrapassar o gatilho.
+
+**Custo.** Evitamos duas operações de banco por linha elegível nos arquivos
+menores. Arquivos grandes exigem espaço temporário na área de preparação da
+Silver. O [ensaio de escala](annual-benchmark.md#memória-escala-e-paralelismo)
+com 5 milhões de linhas usou 1,22 GB no arquivo principal do SQLite. A Silver
+remove esse arquivo antes de renomear a pasta. O diário de execuções persiste.
+O pipeline de produção continua sequencial.
+
+**Contrato.** As [conversões de formatos comuns do BTS](../../src/aeroflow/validation/silver_rows.py)
+reutilizam o codificador JSON e caches limitados. Valores fora desses formatos
+passam pela validação completa da Silver v7. Ambos os caminhos compartilham as
+regras entre campos. A Silver mantém as repetições de chaves e cópias exatas.
+
+## 08 · Dispensar a janela analítica para chaves únicas
+
+Ao [abrir uma conexão](../../src/aeroflow/gold/lineage.py), o DuckDB confere
+as chaves candidatas do lote verificado inteiro antes dos filtros. Se cada
+partição tiver uma linha, sua posição será 1. Qualquer repetição, inclusive
+duas chaves nulas, preserva a janela ordenada para o lote inteiro.
+A verificação mantém os arquivos Gold intactos e preserva todas as linhas.
+
+O custo é um agrupamento por conexão, compartilhado pelas consultas da sessão.
+Os [quatro perfis de consulta](annual-benchmark.md#diagnóstico-final-das-consultas)
+mostram o ganho para chaves únicas. Com repetições, há o custo da verificação
+e do cálculo completo. O lote deve permanecer imutável durante a sessão.

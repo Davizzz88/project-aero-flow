@@ -1,9 +1,8 @@
 import csv
 import hashlib
 import json
-import sqlite3
 from collections.abc import Iterator, Sequence
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
@@ -15,6 +14,7 @@ import pyarrow.parquet as pq
 from aeroflow.contract_versions import CURRENT_GOLD_VERSION as GOLD_VERSION
 from aeroflow.contract_versions import CURRENT_SILVER_VERSION as CONTRACT_VERSION
 from aeroflow.contract_versions import GoldContract, gold_contract
+from aeroflow.gold.dedup import SilverEvidence, batch_index, lineage_record
 from aeroflow.infrastructure.checksum import calculate_sha256
 from aeroflow.infrastructure.observability import bind
 from aeroflow.infrastructure.operations import checkpoint, stage
@@ -259,41 +259,6 @@ def prepare_gold(sources: Sequence[Source], gold_root: Path) -> Path:
     )
 
 
-def _lineage_record(
-    seen: sqlite3.Connection,
-    record: dict[str, Any],
-    values: list[str],
-    indices: list[int],
-) -> dict[str, Any]:
-    """Retain the first occurrence of a full row in canonical column order."""
-    if len(values) != len(indices):
-        raise ValueError("Accepted row has inconsistent field count")
-
-    raw = json.dumps(
-        [values[i] for i in indices], ensure_ascii=False, separators=(",", ":")
-    )
-    row_hash = hashlib.sha256(raw.encode("utf-8")).digest()
-    source, ordinal = record["source_sha256"], record["source_row"]
-    inserted = (
-        seen.execute(
-            "INSERT OR IGNORE INTO seen VALUES (?, ?, ?, ?)",
-            (row_hash, raw, source, ordinal),
-        ).rowcount
-        == 1
-    )
-
-    if not inserted:
-        source, ordinal = seen.execute(
-            "SELECT source, row FROM seen WHERE hash=? AND raw=?", (row_hash, raw)
-        ).fetchone()
-    return dict(
-        record,
-        retained=inserted,
-        retained_source_sha256=source,
-        retained_source_row=ordinal,
-    )
-
-
 def _prepare(
     sources: list[tuple[str, Source, dict[str, Any]]],
     identity: dict[str, Any],
@@ -313,10 +278,16 @@ def _prepare(
                 for name, schema in contract.artifacts.items()
             }
 
-            seen = stack.enter_context(closing(sqlite3.connect(stage / "seen.sqlite3")))
-            seen.execute(
-                "CREATE TABLE seen (hash BLOB, raw TEXT, source TEXT, row INTEGER, PRIMARY KEY(hash, raw))"
-            )
+            evidence = [
+                SilverEvidence(
+                    source.silver / "silver.parquet",
+                    digest,
+                    manifest["counts"]["silver"],
+                    manifest["counts"]["exact_duplicate_rows"],
+                )
+                for digest, source, manifest in sources
+            ]
+            index = stack.enter_context(batch_index(stage, evidence))
             buffers: dict[str, list[dict[str, Any]]] = {
                 name: [] for name in contract.artifacts
             }
@@ -376,7 +347,7 @@ def _prepare(
                             per_source["quarantine"] += 1
                             next_bad = next(bad, None)
                         else:
-                            lineage = _lineage_record(seen, record, values, indices)
+                            lineage = lineage_record(index, record, values, indices)
                             buffers["lineage.parquet"].append(lineage)
                             per_source["silver"] += 1
                             if lineage["retained"]:
@@ -413,7 +384,6 @@ def _prepare(
                 checkpoint(counts["input"], counts["quarantine"])
             flush()
 
-        (stage / "seen.sqlite3").unlink()
         manifest = {
             "batch_id": batch_id,
             "gold_version": GOLD_VERSION,

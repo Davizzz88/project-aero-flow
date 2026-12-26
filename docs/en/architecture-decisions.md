@@ -2,8 +2,7 @@
 
 # Architecture decisions
 
-These five decisions describe the current local pipeline. Each record links
-to the implementation and a test that exercises the behavior.
+[Decision 06](#06--gold-deduplication) explains how Gold chooses a deduplication strategy per batch.
 
 [Pipeline](pipeline.md) · [CLI](cli.md) · [REST API](api.md) · [Gold contract](gold-contract.md) · [Quarterly validation](multi-month-validation.md) · [CI](ci.md) · [Observability](observability.md)
 
@@ -110,3 +109,99 @@ invalid header can still stop the entire batch.
 **Check.** [The reconciliation test](../../tests/test_silver.py) reads five rows.
 Silver accepts four, including one exact repeat, and quarantines one with
 several errors. Counting reasons as rejected rows would overstate the loss.
+
+## 06 · Gold deduplication
+
+**Decision.** [Gold](../../src/aeroflow/gold/dedup.py) checks date coverage
+(6) and uses the compact index with exact confirmation (3) whenever copies
+are possible. Monthly partitioning (7) remains under evaluation.
+
+In the [annual benchmark](annual-benchmark.md#interpreting-the-experiments),
+Gold accounted for 91.69% of initial runtime. It indexed 7,001,619 rows and
+excluded none. The 12 files from 2025 qualify for skipping this work because
+their dates are disjoint and Silver flagged no internal duplicates.
+
+### Choosing a path per batch
+
+[prepare_gold](../../src/aeroflow/gold/prepare.py) chooses after verifying sources, consolidating
+repeated selections and checking for a reusable batch. CLI, API and Python
+continue to call the same pipeline. No additional parameter or manual step
+is required.
+
+| Condition | Behavior |
+| --- | --- |
+| A valid batch with the same identity already exists | Reuse the verified batch. |
+| Disjoint dates across sources and no internal flags in Silver manifests or rows | Each accepted row retains its own source and position. Skip the index. |
+| Shared date, internal flag or insufficient evidence in valid inputs | Compare the entire batch using the compact index. Keep its auxiliary file only for the duration of the run. |
+| Integrity, provenance, schema or read failure | Stop processing and discard temporary files before publication. |
+
+Exact copies must share a date. A shared date only signals that comparison
+may be necessary. The hash locates candidates and equality across all original
+values aligned by header confirms a copy. The lowest source hash and then
+row position still determine the retained occurrence. Both paths preserve
+quarantine and the Bronze and Silver checks before and after reading, as
+specified by the [Gold v2 contract](gold-contract.md).
+
+### Why evaluate partitions separately
+
+The incremental prototype reused months through in-memory references.
+Gold v2 verifies and [publishes a directory](../../src/aeroflow/infrastructure/runs.py)
+with a manifest and three Parquet files. The [lineage reader](../../src/aeroflow/gold/lineage.py)
+and [quality report](../../src/aeroflow/gold/quality.py) open specific files.
+Consolidating months into those files adds a rewrite whose cost remains
+unmeasured. Publishing references would require a versioned manifest,
+updated readers and retention of partitions used by older batches. Revisit
+this choice after measuring frequent updates including publication, failure
+recovery and reads of earlier batches.
+
+### Evidence and limits
+
+In the [three-way comparison](annual-benchmark.md#comparing-the-three-configurations),
+C beat B in all 24 pairs with copies. Both skip the index when coverage
+allows it. The auxiliary file justified its cost on the overlapping samples.
+
+In the [integrated annual run](annual-benchmark.md#annual-validation-of-configuration-c),
+Gold skipped the index for all 12 files from 2025. Pipeline runtime fell
+from 2 h 32 min 16 s to 15 min 30 s with identical checksums for all three
+Parquet files. Sampled peak RSS rose by 65.77 MB. The annual batch does
+not measure compact index performance at scale.
+
+[Equivalence tests](../../tests/test_benchmark_gold_dedup.py) compare the result
+with the original SQLite key `(hash, raw)`. They cover shared dates without
+copies, duplicates within and across sources, reordered columns and quarantine.
+Other cases exercise simulated collisions and
+[recovery after failure](../../tests/test_benchmark_year.py). The decision appears
+in the [logs](observability.md) and leaves the batch identity unchanged.
+
+## 07 · Bound Silver index growth
+
+**Decision.** Keep the two [indexes](../../src/aeroflow/validation/silver_index.py)
+in memory per source. Before each block, migrate both sets once to SQLite
+if the next block would exceed 700,000 input records or the process has
+reached 512 MiB RSS. This includes earlier quarantine entries with valid
+keys. Memory pressure from other work in the same process can trigger an
+earlier migration. A block or the transfer itself may exceed the trigger.
+
+**Trade-off.** This avoids two database lookups per eligible row on small
+files. Large files need scratch space in Silver staging. The 5 million row
+[scale test](annual-benchmark.md#memory-scale-and-parallelism) used 1.22 GB
+for the main SQLite file. Publication removes it before renaming the directory.
+The run journal remains persistent. The production pipeline stays sequential.
+
+**Contract.** [Canonical BTS conversions](../../src/aeroflow/validation/silver_rows.py)
+reuse a JSON encoder and bounded caches. Unrecognized formats go through
+the full Silver v7 validator. Both paths share cross-field rules. Neither
+a key collision nor an exact match drops a Silver row.
+
+## 08 · Skip the analytical window for unique partitions
+
+When [opening a connection](../../src/aeroflow/gold/lineage.py), DuckDB checks
+the entire verified batch for repeated candidate keys before any filters.
+If every partition has one row, its position must be 1. Any repetition,
+including two null keys, preserves the ordered window across the batch.
+This check neither changes Gold files nor excludes records.
+
+The check costs one grouping per connection. A session amortizes it over its
+queries. The [four query profiles](annual-benchmark.md#final-query-diagnosis)
+show the benefit for unique keys. Repeated keys still incur the check and
+the full calculation. The existing session immutability assumption applies.

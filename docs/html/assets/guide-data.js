@@ -120,7 +120,7 @@ const stages = [
       "Accepted rows go to %silver.parquet%. Rejections, raw values and reasons go to %quarantine.parquet%. The manifest records the schema, counts and hashes.",
       "Linhas aceitas em %silver.parquet%. Linhas rejeitadas em %quarantine.parquet% com valores originais e motivos. O manifesto registra esquema, totais e hashes.",
     ),
-    source: "validation/silver.py · validation/silver_schema.py",
+    source: "validation/silver.py · silver_rows.py · silver_index.py",
     note: t(
       "An invalid airport ID sends a row to quarantine. A missing column or broken CSV structure can stop publication for the entire source.",
       "Uma linha com ID de aeroporto inválido vai para quarentena. Um cabeçalho obrigatório ausente ou erro de sintaxe CSV pode impedir a publicação de toda a fonte.",
@@ -466,13 +466,24 @@ const inventory = [
   ],
   [
     3,
+    2,
+    t("Per-source indexes", "Índices por fonte"),
+    t("Process memory", "Memória do processo"),
+    "build_silver · BatchIndex",
+    t(
+      "Two sets track exact rows and candidate keys, including eligible quarantined rows. Both start empty for each source.",
+      "Dois conjuntos acompanham linhas exatas e chaves candidatas, inclusive na quarentena quando a chave é válida. Cada fonte começa com conjuntos vazios.",
+    ),
+  ],
+  [
+    3,
     1,
-    t("Duplicate index", "Índice de repetições"),
+    t("Optional SQLite indexes", "Índices SQLite opcionais"),
     "data/silver/.silver-stage-{run_id}/duplicates.sqlite3",
     "build_silver",
     t(
-      "Per-source helper index removed before publication.",
-      "Índice auxiliar por fonte. Removido antes da publicação.",
+      "Before a block would exceed 700,000 rows or when RSS reaches 512 MiB, both sets move here. Removed before publication.",
+      "Antes de um bloco ultrapassar 700.000 linhas acumuladas ou ao atingir 512 MiB de RSS, os dois conjuntos migram para cá. Removidos antes da publicação.",
     ),
   ],
   [
@@ -530,12 +541,12 @@ const inventory = [
   [
     4,
     1,
-    t("Deduplication index", "Índice de deduplicação"),
-    "data/gold/.silver-stage-{run_id}/seen.sqlite3",
-    "prepare_gold",
+    t("Compact index", "Índice compacto"),
+    "data/gold/.silver-stage-{run_id}/ · seen.sqlite3 · rows.bin",
+    "prepare_gold · batch_index",
     t(
-      "Compares rows across sources. Gold uses the same staging prefix as Silver and removes the index before publishing.",
-      "Compara linhas de todas as fontes. O Gold usa o mesmo prefixo de preparação do Silver. O índice é removido antes de publicar.",
+      "Gold skips both files when dates are disjoint and Silver flags no internal copies. Otherwise it indexes candidates by hash, compares complete rows and removes both files before publication.",
+      "A Gold dispensa os dois arquivos quando as datas são disjuntas e a Silver não sinaliza cópias internas. Nos demais casos, localiza candidatos pelo hash, compara as linhas completas e remove os dois arquivos antes de publicar.",
     ),
   ],
   [
@@ -545,8 +556,8 @@ const inventory = [
     "DuckDB · numbered_lineage",
     "connect_lineage · GoldSession",
     t(
-      "The connection registers lineage and creates a view for this session.",
-      "A conexão local registra a linhagem e cria uma visão. Sua duração é a da sessão.",
+      "The session checks all candidate keys before filtering. Unique keys use position 1. Repeated keys keep the ordered window.",
+      "A sessão verifica as chaves candidatas antes dos filtros. Se todas forem únicas, usa a posição 1. Se houver repetição, mantém a janela ordenada.",
     ),
   ],
   [

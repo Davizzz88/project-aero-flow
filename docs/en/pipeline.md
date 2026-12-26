@@ -22,8 +22,8 @@ for a writable API. Python callers pass `data_root` explicitly.
 | `<layer>/ingestion_runs.sqlite3` | Per-layer attempt journal | Persistent |
 | `logs/aeroflow.jsonl` | Structured events for this data root | Rotates at 5 MiB with three backups |
 | `bronze/.ingest-stage-*/` | Copy and staged metadata | Temporary |
-| `silver/.silver-stage-*/duplicates.sqlite3` | Within-source duplicate index | Temporary |
-| `gold/.silver-stage-*/seen.sqlite3` | Cross-source comparison index | Temporary |
+| `silver/.silver-stage-*/duplicates.sqlite3` | Per-source indexes after a row or memory trigger | Temporary |
+| `gold/.silver-stage-*/seen.sqlite3` and `rows.bin` | Compact index and exact row values, only when [coverage cannot rule out copies](architecture-decisions.md#06--gold-deduplication) | Temporary |
 | DuckDB connection and views | Query state and aggregates | Session only |
 
 The [catalog](../../src/aeroflow/infrastructure/catalog.py) stores a `file_id`
@@ -60,6 +60,13 @@ new digest even if the filename stays the same. Object and metadata publish
 separately. If the second step fails, retry the same content to repair the pair.
 
 ## Silver v7
+
+Two in-memory sets track raw rows and candidate keys per source. Before
+each block (10,000 rows by default), both migrate to a temporary SQLite
+file if the block would take the source past 700,000 rows or the process
+already uses 512 MiB of resident memory. The trigger is checked between
+blocks. [Decision 07](architecture-decisions.md#07--bound-silver-index-growth)
+covers disk space and cleanup.
 
 [`build_silver`](../../src/aeroflow/validation/silver.py) verifies the Bronze
 object and adjacent metadata, then rechecks the source hash after processing.

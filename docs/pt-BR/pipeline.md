@@ -23,8 +23,8 @@ com o mesmo diretório. Em Python, passe `data_root` explicitamente.
 | `<layer>/ingestion_runs.sqlite3` | Histórico de tentativas por camada | Persistente |
 | `logs/aeroflow.jsonl` | Eventos estruturados desta raiz de dados | Rotação em 5 MiB com três cópias anteriores |
 | `bronze/.ingest-stage-*/` | Cópia e metadados em preparação | Temporária |
-| `silver/.silver-stage-*/duplicates.sqlite3` | Índice de duplicatas na própria fonte | Temporária |
-| `gold/.silver-stage-*/seen.sqlite3` | Índice para comparação entre fontes | Temporária |
+| `silver/.silver-stage-*/duplicates.sqlite3` | Índices da fonte após atingir o gatilho de linhas ou memória | Temporária |
+| `gold/.silver-stage-*/seen.sqlite3` e `rows.bin` | Índice compacto e valores das linhas, apenas quando [a cobertura não descarta cópias](architecture-decisions.md#06--deduplicação-da-gold) | Temporária |
 | Conexão e visões do DuckDB | Estado das consultas e agregações | Apenas durante a sessão |
 
 O [catálogo](../../src/aeroflow/infrastructure/catalog.py) armazena como `file_id`
@@ -65,6 +65,13 @@ do objeto e a dos metadados são etapas separadas. Se a segunda falhar, repita
 a operação com o mesmo conteúdo para reparar o par.
 
 ## Silver v7
+
+Dois conjuntos em memória acompanham as linhas brutas e chaves candidatas
+de cada fonte. Antes de cada bloco (10.000 linhas por padrão), ambos migram
+para um arquivo SQLite temporário se o bloco ultrapassar 700.000 linhas
+acumuladas ou o processo já usar 512 MiB de memória residente. A checagem
+ocorre entre blocos. A [decisão 07](architecture-decisions.md#07--limitar-o-crescimento-dos-índices-da-silver)
+explica o espaço em disco e a limpeza.
 
 [`build_silver`](../../src/aeroflow/validation/silver.py) verifica o objeto Bronze
 e seus metadados adjacentes. Ao fim do processamento, confere novamente o hash

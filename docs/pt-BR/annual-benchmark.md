@@ -3,24 +3,83 @@
 # Benchmark anual · janeiro a dezembro de 2025
 
 Os 12 arquivos do BTS somaram **7.001.619 registros** em 3.169.093.156 bytes.
-O processamento inicial levou **2 h 32 min 16 s**. A repetição com os mesmos
-arquivos reutilizou as 25 etapas em **19,21 s**. O identificador do lote Gold
-foi o mesmo nas duas execuções.
+O pipeline de referência levou **2 h 32 min 16 s**. Na
+[validação anual da configuração C](#validação-anual-da-configuração-c),
+o tempo caiu para **15 min 24 s** com os mesmos arquivos, uma redução de
+**89,89%**. O experimento preservou o identificador e os três Parquets da Gold.
 
 A [Gold](../../src/aeroflow/gold/prepare.py) concentrou **91,69%** do tempo
-inicial. Das 35.573 amostras do pipeline, 32.125 apontaram para a chamada
+na referência. Das 35.573 amostras do pipeline, 32.125 apontaram para a chamada
 `seen.execute` em `_lineage_record` (**90,31% das amostras**). O banco temporário
 atingiu **11,45 GB** antes de ser removido. A [investigação da Gold](#investigação-da-gold)
 detalha o custo observado e as três alternativas testadas. O
 [benchmark isolado](#benchmark-isolado-da-deduplicação) mede o custo adicional
 da deduplicação. O comando `aeroflow benchmark` mede consultas em um lote pronto.
 
+## Validação anual da configuração C
+
+O [experimento](../../scripts/benchmark_year_combined.py) executou o mesmo
+pipeline em uma raiz nova. Em um processo Python isolado, substituiu apenas
+a escolha de como localizar a ocorrência mantida na Gold. A produção continua
+usando a estratégia A. Cada rodada construiu as 25 etapas do zero e depois
+repetiu a seleção no mesmo processo.
+
+| Medida | Referência A | Experimento C |
+| --- | ---: | ---: |
+| Bronze | 5,98 s | 7,25 s |
+| Silver | 752,08 s | 777,80 s |
+| Gold | 8.377,06 s | 137,48 s |
+| **Pipeline completo** | **9.136,09 s** | **923,57 s** |
+| Registros por segundo | 766 | 7.581 |
+| CPU do processo | 1.653,56 s | 915,72 s |
+| Pico de RAM amostrado | 341,59 MB | 417,30 MB |
+| Leituras do processo | 328,22 GB | 118,78 GB |
+| Escritas do processo | 172,59 GB | 74,05 GB |
+| Pico do SQLite temporário da Gold | 11,45 GB | 12.288 bytes |
+| Repetição com 25 etapas reutilizadas | 19,21 s | 15,14 s |
+
+**O que mudou.** A verificação de cobertura levou 0,423 s dentro do tempo da
+Gold. As 365 datas eram disjuntas entre as fontes e nenhuma fonte sinalizou
+duplicatas internas. A Gold manteve cada linha com sua origem, sem preencher
+o índice. Os 12.288 bytes correspondem à estrutura vazia que o gravador atual
+ainda cria e remove. O tempo da Gold caiu **98,36%**. A Silver passou a
+responder por **84,22%** do tempo total. O pico de RAM subiu **75,71 MB**.
+
+**Equivalência.** A [comparação independente](../../scripts/compare_gold_years.py)
+verificou o mesmo identificador de lote, manifestos iguais, hashes idênticos
+dos três Parquets e os mesmos resultados na auditoria. Conferiu também os
+valores do resumo geral, dos 12 meses, das 14 companhias e das 6.938 rotas.
+As medianas das consultas de C foram 5,66 s, 9,47 s, 12,09 s e 14,22 s,
+respectivamente. A leitura dos dados publicados não ficou mais rápida.
+
+**Controle com cópias.** Em uma verificação separada, geramos dois pares de
+CSVs com `make_fixture` do [benchmark isolado](../../scripts/benchmark_gold_dedup.py).
+Cada par continha 10.000 entradas do BTS. Com sobreposição de 10% e 100%, C
+acionou o índice compacto e excluiu 500 e 5.000 cópias, respectivamente.
+Manifestos, hashes e indicadores coincidiram com a referência em ambos os
+casos. Os [testes](../../tests/test_benchmark_year.py) também cobrem quarentena
+e recuperação após interrupção.
+
+**Limites.** Há uma execução inicial de cada estratégia em datas diferentes
+no mesmo ambiente. Os tempos incluem a leitura e a publicação local. A
+auditoria e as consultas foram medidas à parte. A repetição verifica e
+reutiliza a Gold pronta, sem executar a nova decisão de cobertura. O ganho
+observado vale para estes dados e não estima o tempo anual com sobreposição.
+
+Para reproduzir após a [rodada de referência](#como-reproduzir-a-rodada), use uma
+pasta nova. A decisão fica em `strategy.json`. A comparação grava
+`comparison.json` após conferir os dois lotes.
+
+```powershell
+uv run --locked python -m scripts.benchmark_year_combined --inputs data/bts-2025 --output data/bts-2025/combined-01 --year 2025 --repeat 5
+uv run --locked python -m scripts.compare_gold_years --reference data/bts-2025/annual-01 --candidate data/bts-2025/combined-01 --output data/bts-2025/combined-01/comparison.json
+```
+
 ## Como interpretar os experimentos
 
-**A combinação de cobertura temporal e índice compacto é a candidata para o
-teste anual.** Na [comparação das três configurações](#comparação-das-três-configurações),
+Na [comparação das três configurações](#comparação-das-três-configurações),
 o índice compacto reduziu o tempo em todos os pares com cópias. Em 2025, a
-cobertura sozinha dispensaria o índice. A
+cobertura sozinha dispensou o índice. A
 [decisão de arquitetura](architecture-decisions.md#06--deduplicação-da-gold)
 registra os critérios para preservar o contrato atual.
 
@@ -257,7 +316,8 @@ e **0,417 s**. Nenhum dos 66 pares de fontes compartilhou uma das 365
 datas e nenhuma fonte sinalizou cópias internas. Conferimos separadamente
 que os fatos e a linhagem da Gold existente preservam os valores, o arquivo
 e a posição de cada linha Silver. A medição anual cobre apenas a decisão
-após a verificação dos arquivos. Não cronometramos uma nova Gold anual.
+após a verificação dos arquivos. O teste de ponta a ponta aparece na
+[validação anual](#validação-anual-da-configuração-c).
 
 **Comparação isolada.** Repetimos os 11 cenários com os mesmos CSVs dos
 experimentos anteriores. Geramos e verificamos a Silver de cada par de CSVs
@@ -347,9 +407,8 @@ linha. Em amostras independentes, os [testes](../../tests/test_benchmark_gold_de
 usaram o gravador da Gold para comparar fatos, linhagem, quarentena, contagens
 por fonte, relatórios de qualidade e resumos mensais. Em três amostras do BTS
 com 1.000 entradas e sobreposições de 0%, 10% e 100%, também conferimos os
-totais e as consultas por companhia e rota. Os resultados justificam testar
-C no pipeline completo. A velocidade anual ainda depende da leitura
-e escrita dos Parquets e das verificações do contrato.
+totais e as consultas por companhia e rota. Isso motivou o teste de C no
+pipeline completo, incluindo os Parquets e as verificações do contrato.
 
 Use o `$batch` definido acima e novas pastas. Cada JSON de cenário inclui as
 medições individuais, as medianas e a mediana das diferenças em cada par.

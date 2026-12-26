@@ -162,9 +162,15 @@ recovery and reads of earlier batches.
 In the [three-way comparison](annual-benchmark.md#comparing-the-three-configurations),
 configuration C reduced runtime relative to B in all 24 pairs with copies.
 Both skip the index when coverage permits. The benefit justifies managing
-the extra file in the overlapping scenarios tested. The next validation
-should measure C in the annual pipeline and keep a sample with copies to
-exercise exact comparison.
+the extra file in the overlapping scenarios tested.
+
+In the [annual validation of C](annual-benchmark.md#annual-validation-of-configuration-c),
+coverage allowed all 12 files from 2025 to skip the index. Pipeline runtime
+fell from 2 h 32 min 16 s to 15 min 24 s with identical checksums for all
+three Parquet files. Sampled peak RSS rose by 75.71 MB. The annual batch
+does not measure compact lookup performance at scale. The
+[experiment tests](../../tests/test_benchmark_year.py) exercise this path
+with overlap and interruption. The change remains confined to the benchmark.
 
 ### Adoption criteria
 

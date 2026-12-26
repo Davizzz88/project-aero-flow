@@ -177,8 +177,15 @@ Na [comparação das três configurações](annual-benchmark.md#comparação-das
 a alternativa C reduziu o tempo em relação a B nos 24 pares com cópias.
 As duas dispensam o índice quando a cobertura permite. O custo adicional
 de manter o arquivo auxiliar se justifica nos cenários com sobreposição
-testados. A próxima validação deve medir C no pipeline anual e manter uma
-amostra com cópias para exercitar a comparação exata.
+testados.
+
+Na [validação anual de C](annual-benchmark.md#validação-anual-da-configuração-c),
+a cobertura dispensou o índice nos 12 arquivos de 2025. O pipeline passou
+de 2 h 32 min 16 s para 15 min 24 s e preservou os hashes dos três Parquets.
+O pico de RAM amostrado subiu 75,71 MB. O lote anual não mede o desempenho
+do caminho compacto em grande escala. Os [testes do experimento](../../tests/test_benchmark_year.py)
+exercitam esse caminho com sobreposição e interrupção. A mudança permanece
+restrita ao benchmark.
 
 ### Critérios para adoção
 

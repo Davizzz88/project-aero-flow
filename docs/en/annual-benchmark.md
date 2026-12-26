@@ -3,22 +3,81 @@
 # Annual benchmark · January–December 2025
 
 The 12 BTS files contained **7,001,619 records** in 3,169,093,156 bytes.
-The initial build took **2 h 32 min 16 s**. Repeating the same selection
-reused all 25 stages in **19.21 s**. Both runs produced the same Gold batch ID.
+The reference pipeline took **2 h 32 min 16 s**. In the
+[annual validation of configuration C](#annual-validation-of-configuration-c),
+runtime fell to **15 min 24 s** on the same files, a reduction of **89.89%**.
+The experiment preserved the Gold batch ID and all three Parquet files.
 
 [Gold](../../src/aeroflow/gold/prepare.py) accounted for **91.69%** of the
-initial wall time. Of the 35,573 pipeline samples, 32,125 pointed to
+reference wall time. Of the 35,573 pipeline samples, 32,125 pointed to
 `seen.execute` in `_lineage_record` (**90.31% of samples**). The temporary database
 reached **11.45 GB** before cleanup. The [Gold investigation](#gold-investigation)
 details the observed cost and the three alternatives tested. The
 [isolated benchmark](#isolated-deduplication-benchmark) measures the additional
 cost of deduplication. The `aeroflow benchmark` command times queries on an existing batch.
 
+## Annual validation of configuration C
+
+The [experiment](../../scripts/benchmark_year_combined.py) ran the same
+pipeline in a fresh root. A dedicated Python process changed only how Gold
+locates the retained occurrence. Production still uses strategy A. Each run
+built all 25 stages from scratch and replayed the selection in the same process.
+
+| Measure | Reference A | Experiment C |
+| --- | ---: | ---: |
+| Bronze | 5.98 s | 7.25 s |
+| Silver | 752.08 s | 777.80 s |
+| Gold | 8,377.06 s | 137.48 s |
+| **Full pipeline** | **9,136.09 s** | **923.57 s** |
+| Records per second | 766 | 7,581 |
+| Process CPU | 1,653.56 s | 915.72 s |
+| Sampled peak RSS | 341.59 MB | 417.30 MB |
+| Process reads | 328.22 GB | 118.78 GB |
+| Process writes | 172.59 GB | 74.05 GB |
+| Peak temporary Gold SQLite size | 11.45 GB | 12,288 bytes |
+| Replay with 25 reused stages | 19.21 s | 15.14 s |
+
+**What changed.** The coverage check took 0.423 s within Gold runtime.
+The 365 dates were disjoint across sources and no source flagged internal
+copies. Gold retained each row with its own provenance without populating
+the index. The 12,288 bytes represent the empty schema that the current
+writer still creates and removes. Gold runtime fell by **98.36%**. Silver
+accounted for **84.22%** of total runtime. Peak RSS rose by **75.71 MB**.
+
+**Equivalence.** The [independent comparison](../../scripts/compare_gold_years.py)
+verified identical batch IDs, manifests, checksums of all three Parquet files
+and audit results. It checked the overall summary and every group across
+12 months, 14 carriers and 6,938 routes. Median query times for C were
+5.66 s, 9.47 s, 12.09 s and 14.22 s respectively. Queries on published data
+did not get faster.
+
+**Control with copies.** In a separate check we generated two CSV pairs
+using `make_fixture` from the [isolated benchmark](../../scripts/benchmark_gold_dedup.py).
+Each pair contained 10,000 BTS inputs. With 10% and 100% overlap, C selected
+the compact index and excluded 500 and 5,000 copies respectively. Manifests,
+checksums and metrics matched the reference in both cases. The
+[tests](../../tests/test_benchmark_year.py) also cover quarantine and recovery
+after interruption.
+
+**Limits.** Each strategy ran once from scratch on different dates in the
+same environment. Times include reading and publishing local data. The
+audit and queries were timed separately. Replay verifies and reuses the
+existing Gold batch without running the coverage decision again. The observed
+gain applies to these inputs and cannot predict annual runtime with overlap.
+
+To reproduce after the [reference run](#how-to-reproduce-this-run), use a fresh
+directory. The decision is in `strategy.json`. The comparison writes
+`comparison.json` after checking both batches.
+
+```powershell
+uv run --locked python -m scripts.benchmark_year_combined --inputs data/bts-2025 --output data/bts-2025/combined-01 --year 2025 --repeat 5
+uv run --locked python -m scripts.compare_gold_years --reference data/bts-2025/annual-01 --candidate data/bts-2025/combined-01 --output data/bts-2025/combined-01/comparison.json
+```
+
 ## Interpreting the experiments
 
-**Date coverage with a compact index is the candidate for annual testing.**
 In the [three-way comparison](#comparing-the-three-configurations), the compact
-index reduced runtime in every pair with copies. Coverage alone would skip
+index reduced runtime in every pair with copies. Coverage alone skipped
 the index for 2025. The
 [architecture decision](architecture-decisions.md#06--gold-deduplication)
 records the criteria for preserving the current contract.
@@ -256,7 +315,7 @@ columns for 7,001,619 records in 2025 per run, median check times were
 no source flagged internal copies. We independently checked that existing
 Gold facts and lineage preserve the values, source and position of every
 Silver row. The annual timing covers only the decision after file verification.
-We did not time a new annual Gold build.
+The [annual validation](#annual-validation-of-configuration-c) covers the full pipeline.
 
 **Isolated comparison.** We repeated the 11 scenarios with the same CSVs
 as before. We built and verified Silver for each pair of CSVs before timing.
@@ -345,8 +404,8 @@ samples, [tests](../../tests/test_benchmark_gold_dedup.py) used the Gold writer
 to compare facts, lineage, quarantine, per-source counts, quality reports and
 monthly summaries. Three BTS samples of 1,000 inputs with 0%, 10% and 100%
 overlap also matched on overall totals and queries by carrier and route.
-These results support testing C in the full pipeline.
-Annual runtime still depends on Parquet reads and writes and contract checks.
+These results motivated the full pipeline test of C, including Parquet reads
+and writes and contract checks.
 
 Reuse the `$batch` defined above with fresh directories. Each scenario JSON
 includes individual measurements, medians and median paired differences.

@@ -1,4 +1,4 @@
-"""Compare Gold's SQLite deduplication with a no-index control or a compact index."""
+"""Compare Gold's SQLite deduplication with isolated experimental alternatives."""
 
 import argparse
 import csv
@@ -9,25 +9,30 @@ import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
-from itertools import count, zip_longest
+from datetime import UTC, date, datetime
+from itertools import combinations, count, zip_longest
 from pathlib import Path
 from statistics import median
 from time import perf_counter, process_time
 from typing import BinaryIO, Literal, cast
 
 import psutil
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
+from aeroflow.contract_versions import CURRENT_SILVER_VERSION
 from aeroflow.gold.prepare import _lineage_record, verify_gold
 from aeroflow.infrastructure.catalog import DIGEST
 from aeroflow.infrastructure.checksum import calculate_sha256
 from aeroflow.ingestion.bronze import verify_bronze
-from aeroflow.validation.silver import read_flight_header
+from aeroflow.ingestion.local import ingest_local
+from aeroflow.validation.silver import build_silver, read_flight_header, verify_silver
 
 # Mirror _prepare's private, temporary schema. Keep the normal SQLite defaults.
 SCHEMA = "CREATE TABLE seen (hash BLOB, raw TEXT, source TEXT, row INTEGER, PRIMARY KEY(hash, raw))"
 type Rows = Iterator[list[str]]
-type Mode = Literal["control", "sqlite", "compact"]
+type Alternative = Literal["control", "compact", "coverage"]
+type Mode = Literal["sqlite"] | Alternative
 
 
 class NoIndex:
@@ -114,7 +119,75 @@ class CompactIndex:
         return self._winner
 
 
-def verified_inputs(batch: Path) -> list[Path]:
+@dataclass(frozen=True)
+class SilverEvidence:
+    path: Path
+    digest: str
+    rows: int
+    duplicates: int
+
+    @classmethod
+    def verified(
+        cls,
+        folder: Path,
+        digest: str,
+        rows: int,
+        artifacts: Mapping[str, str] | None = None,
+    ) -> SilverEvidence:
+        manifest = verify_silver(folder, digest)
+        if artifacts is not None and manifest["artifacts_sha256"] != artifacts:
+            raise ValueError("Silver artifacts differ from the Gold batch")
+        counts = manifest["counts"]
+        if counts["silver"] != rows or counts["quarantine"]:
+            raise ValueError("Expected a fully accepted sample of the specified size")
+        return cls(
+            folder / "silver.parquet", digest, rows, counts["exact_duplicate_rows"]
+        )
+
+
+@dataclass(frozen=True)
+class Coverage:
+    decision: str
+    distinct_dates: int
+    overlapping_pairs: int
+
+
+def check_coverage(sources: list[SilverEvidence]) -> Coverage:
+    """Only verified, disjoint sources with no internal copies may skip the index."""
+    dates: list[set[date]] = []
+    duplicates = False
+    if not sources:
+        return Coverage("incomplete", 0, 0)
+    for source in sources:
+        days: set[date] = set()
+        rows = 0
+        duplicates |= source.duplicates > 0
+        with pq.ParquetFile(source.path) as parquet:
+            for batch in parquet.iter_batches(
+                columns=["FlightDate", "is_exact_duplicate", "source_sha256"]
+            ):
+                if any(col.null_count for col in batch.columns):
+                    return Coverage("incomplete", 0, 0)
+                if pc.unique(batch.column("source_sha256")).to_pylist() != [
+                    source.digest
+                ]:
+                    raise ValueError("Silver record provenance mismatch")
+                days.update(pc.unique(batch.column("FlightDate")).to_pylist())
+                duplicates |= bool(pc.any(batch.column("is_exact_duplicate")).as_py())
+                rows += batch.num_rows
+        if rows != source.rows or not days:
+            return Coverage("incomplete", 0, 0)
+        dates.append(days)
+    overlaps = sum(not a.isdisjoint(b) for a, b in combinations(dates, 2))
+    reason = "shared_date" if overlaps else "disjoint"
+    if duplicates:
+        reason = "internal_duplicate"
+    return Coverage(reason, len(set.union(*dates)), overlaps)
+
+
+def verified_population(
+    batch: Path, *, coverage: bool
+) -> tuple[list[Path], list[SilverEvidence]]:
     """Only use a population already known to be distinct and entirely accepted."""
     manifest = verify_gold(batch, batch.name.partition("-")[0])
     if manifest["counts"]["input"] != manifest["counts"]["retained"]:
@@ -127,7 +200,26 @@ def verified_inputs(batch: Path) -> list[Path]:
     paths = [batch.parent.parent / "bronze" / f"{digest}.raw" for digest in sources]
     for path in paths:
         verify_bronze(path)
-    return paths
+    evidence = []
+    if coverage:
+        for item in manifest["identity"]["sources"]:
+            digest = item["sha256"]
+            folder = (
+                batch.parent.parent / "silver" / f"{digest}-v{CURRENT_SILVER_VERSION}"
+            )
+            evidence.append(
+                SilverEvidence.verified(
+                    folder,
+                    digest,
+                    manifest["source_counts"][digest]["silver"],
+                    item["artifacts"],
+                )
+            )
+    return paths, evidence
+
+
+def verified_inputs(batch: Path) -> list[Path]:
+    return verified_population(batch, coverage=False)[0]
 
 
 def synthetic(side: str) -> Rows:
@@ -220,7 +312,18 @@ def make_fixture(folder: Path, paths: list[Path], rows: int, overlap: int) -> Fi
     )
 
 
-def scan(case: Fixture, connection: sqlite3.Connection, *, control: bool) -> int:
+def fixture_evidence(case: Fixture, folder: Path) -> list[SilverEvidence]:
+    sources = []
+    for path, digest in ((case.left, case.left_id), (case.right, case.right_id)):
+        bronze = ingest_local(path, folder / "bronze", "Gold coverage benchmark")
+        if bronze.stem != digest:
+            raise ValueError("Fixture changed during ingestion")
+        silver = build_silver(bronze, folder / "silver")
+        sources.append(SilverEvidence.verified(silver, digest, case.size))
+    return sources
+
+
+def scan(case: Fixture, connection: sqlite3.Connection | None, *, control: bool) -> int:
     retained = 0
     for digest, path in sorted(
         ((case.left_id, case.left), (case.right_id, case.right))
@@ -232,7 +335,17 @@ def scan(case: Fixture, connection: sqlite3.Connection, *, control: bool) -> int
             count = 0
             for count, values in enumerate(reader, start=1):
                 record = {"source_sha256": digest, "source_row": count}
-                result = _lineage_record(connection, record, values, indices)
+                if connection is None:
+                    if len(values) != len(indices):
+                        raise ValueError("Accepted row has inconsistent field count")
+                    result = dict(
+                        record,
+                        retained=True,
+                        retained_source_sha256=digest,
+                        retained_source_row=count,
+                    )
+                else:
+                    result = _lineage_record(connection, record, values, indices)
                 original = digest, count
                 expected = case.winner(digest, count)
                 if control:
@@ -263,14 +376,37 @@ class Measurement:
     payload_read_bytes: int
     payload_comparisons: int
     storage_bytes: int
+    coverage: Coverage | None
+    coverage_seconds: float
 
 
-def measure(case: Fixture, folder: Path, mode: Mode) -> Measurement:
+def measure(
+    case: Fixture,
+    folder: Path,
+    mode: Mode,
+    evidence: list[SilverEvidence] | None = None,
+) -> Measurement:
     process = psutil.Process()
     compact = None
     db = None
+    coverage = None
+    coverage_seconds = 0.0
+    connection: sqlite3.Connection | None
     with ExitStack() as stack:
-        if mode == "control":
+        # In coverage pairs both timers include any database setup.
+        before = process.io_counters()
+        cpu_start = process_time()
+        start = perf_counter()
+        if mode == "coverage":
+            if evidence is None or sorted(
+                (s.digest, s.rows) for s in evidence
+            ) != sorted([(case.left_id, case.size), (case.right_id, case.size)]):
+                raise ValueError("Silver evidence must match both fixture sources")
+            coverage = check_coverage(evidence)
+            coverage_seconds = perf_counter() - start
+        if coverage and coverage.decision == "disjoint":
+            connection = None
+        elif mode == "control":
             # Only the insert call is intercepted. The production function stays intact.
             connection = cast(sqlite3.Connection, NoIndex())
         else:
@@ -282,9 +418,11 @@ def measure(case: Fixture, folder: Path, mode: Mode) -> Measurement:
             else:
                 db.execute(SCHEMA)
                 connection = db
-        before = process.io_counters()
-        cpu_start = process_time()
-        start = perf_counter()
+        if evidence is None:
+            # Preserve the original control and compact runs' timing boundary.
+            before = process.io_counters()
+            cpu_start = process_time()
+            start = perf_counter()
         retained = scan(case, connection, control=mode == "control")
         if compact:
             compact.payload.flush()
@@ -297,13 +435,12 @@ def measure(case: Fixture, folder: Path, mode: Mode) -> Measurement:
             payload_bytes = (folder / "rows.bin").stat().st_size
             if payload_bytes != compact.end or compact.comparisons < case.copies:
                 raise ValueError("Compact index payload does not reconcile")
+        if mode != "control" and retained != 2 * case.size - case.copies:
+            raise ValueError("Retained row count does not reconcile")
         if db is not None:
             pages = db.execute("PRAGMA page_count").fetchone()[0]
             sqlite_bytes = pages * db.execute("PRAGMA page_size").fetchone()[0]
-            if (
-                retained != 2 * case.size - case.copies
-                or db.execute("SELECT count(*) FROM seen").fetchone()[0] != retained
-            ):
+            if db.execute("SELECT count(*) FROM seen").fetchone()[0] != retained:
                 raise ValueError("SQLite row count does not reconcile")
     return Measurement(
         elapsed,
@@ -317,24 +454,37 @@ def measure(case: Fixture, folder: Path, mode: Mode) -> Measurement:
         compact.read_bytes if compact else 0,
         compact.comparisons if compact else 0,
         sqlite_bytes + payload_bytes,
+        coverage,
+        coverage_seconds,
     )
 
 
 def compare(
-    case: Fixture, folder: Path, repeat: int, *, compact: bool = False
+    case: Fixture,
+    folder: Path,
+    repeat: int,
+    other: Alternative,
 ) -> dict[str, object]:
     trials: list[dict[str, Measurement]] = []
+    evidence = fixture_evidence(case, folder) if other == "coverage" else None
     modes: tuple[Mode, Mode] = (
-        ("sqlite", "compact") if compact else ("control", "sqlite")
+        ("control", "sqlite") if other == "control" else ("sqlite", other)
     )
     for i in range(repeat):
         pair: dict[str, Measurement] = {}
         order = modes if i % 2 == 0 else modes[::-1]
         for mode in order:
             with tempfile.TemporaryDirectory(dir=folder) as work:
-                pair[mode] = measure(case, Path(work), mode)
+                pair[mode] = measure(case, Path(work), mode, evidence)
         trials.append(pair)
-    other = "compact" if compact else "control"
+    if evidence is not None and (
+        calculate_sha256(case.left),
+        calculate_sha256(case.right),
+    ) != (
+        case.left_id,
+        case.right_id,
+    ):
+        raise ValueError("Fixture changed during measurement")
     return {
         "input_rows": 2 * case.size,
         "source_rows": case.size,
@@ -359,7 +509,10 @@ def benchmark(
     repeat: int,
     *,
     compact: bool = False,
+    coverage: bool = False,
 ) -> None:
+    if coverage and (compact or batch is None):
+        raise ValueError("Date coverage requires a verified batch without --compact")
     if repeat < 1 or not rows or not overlaps:
         raise ValueError("Specify at least one scenario and one repetition")
     if any(n < 2 or n % 2 for n in rows) or any(p < 0 or p > 100 for p in overlaps):
@@ -370,9 +523,11 @@ def benchmark(
         raise ValueError("Overlap must yield a whole number of shared rows per file")
     if output.exists():
         raise FileExistsError(output)
-    paths = verified_inputs(batch) if batch else []
+    paths, evidence = (
+        verified_population(batch, coverage=coverage) if batch else ([], [])
+    )
     output.mkdir(parents=True)
-    other = "compact" if compact else "control"
+    other: Alternative = "coverage" if coverage else "compact" if compact else "control"
     environment = {
         "comparison": f"sqlite - {other}",
         "started_at": datetime.now(UTC).isoformat(),
@@ -387,11 +542,31 @@ def benchmark(
         "overlap_percent": overlaps,
     }
     save(output / "environment.json", environment)
+    if coverage:
+        durations = []
+        decisions = []
+        for _ in range(repeat):
+            start = perf_counter()
+            decisions.append(check_coverage(evidence))
+            durations.append(perf_counter() - start)
+        if len(set(decisions)) != 1:
+            raise ValueError("Inconsistent coverage across repetitions")
+        save(
+            output / "batch-coverage.json",
+            {
+                "sources": len(evidence),
+                "rows": sum(s.rows for s in evidence),
+                "source_pairs": len(evidence) * (len(evidence) - 1) // 2,
+                "seconds": durations,
+                "median_seconds": median(durations),
+                **asdict(decisions[0]),
+            },
+        )
     for n in rows:
         for overlap in overlaps:
             with tempfile.TemporaryDirectory(dir=output) as work:
                 case = make_fixture(Path(work), paths, n, overlap)
-                result = compare(case, Path(work), repeat, compact=compact)
+                result = compare(case, Path(work), repeat, other)
                 save(
                     output / f"rows-{n}-overlap-{overlap}.json",
                     {"overlap_percent": overlap, **result},
@@ -440,10 +615,16 @@ if __name__ == "__main__":
         help="Percent of each file shared with the other",
     )
     parser.add_argument("--repeat", type=int, default=3)
-    parser.add_argument(
+    alternatives = parser.add_mutually_exclusive_group()
+    alternatives.add_argument(
         "--compact",
         action="store_true",
         help="Pair current SQLite with a compact index and exact byte comparison",
+    )
+    alternatives.add_argument(
+        "--coverage",
+        action="store_true",
+        help="Check verified Silver dates and internal copies before deciding whether to use SQLite (requires --batch)",
     )
     args = parser.parse_args()
     try:
@@ -454,6 +635,7 @@ if __name__ == "__main__":
             args.overlap,
             args.repeat,
             compact=args.compact,
+            coverage=args.coverage,
         )
     except FileExistsError as exc:
         parser.error(f"Output already exists: {exc}")

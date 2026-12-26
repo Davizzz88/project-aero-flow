@@ -16,6 +16,9 @@ details the observed cost and the three alternatives tested. The
 [isolated benchmark](#isolated-deduplication-benchmark) measures the additional
 cost of deduplication. The `aeroflow benchmark` command times queries on an existing batch.
 
+The [Silver scale tests](#memory-scale-and-parallelism) cover large files,
+SQLite migration and the annual run with three workers.
+
 ## Annual validation of configuration C
 
 Reference A indexed every row in SQLite. Experiment C tested date coverage
@@ -793,13 +796,10 @@ a leap year and altered manifest, journal and catalog records.
 
 ### Adoption decision
 
-We recommend integrating options 5, 6 and 7 in a future change, keeping
-execution sequential and sharing one publication path. Before adoption,
-validate memory headroom with larger files and constrained RAM, measuring
-each stage and testing migration to SQLite at scale. The current run remains
-experimental. Each version ran once in the same environment at different
-times. Annual timing excludes the cost of migrating the index to disk
-because no source triggered it.
+This run qualified options 5, 6 and 7 for further testing. Each version
+ran once in the same environment at different times. No monthly source
+triggered migration. The [scale tests](#memory-scale-and-parallelism)
+measure this cost separately and evaluate parallel execution.
 
 To reproduce, keep the [annual reference](#how-to-reproduce-this-run)
 in `production-01` and use a fresh directory for the experiment.
@@ -809,6 +809,180 @@ The comparator writes `comparison.json` after verifying equivalence.
 ```powershell
 uv run --locked python -m scripts.benchmark_silver_year --inputs data/bts-2025 --output data/bts-2025/silver-712-01 --year 2025 --repeat 5
 uv run --locked python -m scripts.compare_silver_years --reference data/bts-2025/production-01 --candidate data/bts-2025/silver-712-01 --output data/bts-2025/silver-712-01/comparison.json
+```
+
+## Memory, scale and parallelism
+
+### Beyond 700,000 rows
+
+The [scale test](../../scripts/benchmark_silver_scale.py) combined real 2025
+records in month order with one header and three controls at the end of
+each file. Each size ran once in a fresh process. Silver timings exclude
+CSV assembly, Bronze and independent verification.
+
+| Rows including controls | Silver | Peak Silver RSS | Index migration | Temporary SQLite |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000,000 | 65.37 s | 400.03 MiB | 15.96 s | 243.25 MB |
+| 2,000,000 | 159.70 s | 403.07 MiB | 16.66 s | 486.33 MB |
+| 5,000,000 | 427.79 s | 401.18 MiB | 16.39 s | 1,223.18 MB |
+
+Both sets migrated after 700,000 rows in all three cases, before reaching
+512 MiB. Silver timings include migration. SQLite size covers the main
+file just before closing it. Peak build RSS changed little while throughput
+fell from 15.3k to 11.7k rows/s. For large files, allow additional space
+for CSV, Bronze, Parquet, journals and concurrent writes.
+
+We checked monthly Parquet fields in blocks, the new source identity and
+row numbers. After migration, a copy of the first row raised both flags,
+a change to `Tail_Number` repeated only the candidate key, and a two-column
+row went to quarantine. Replay reused the output. It followed independent
+verification in the same process. At five million rows, replay RSS reached
+836.11 MiB including memory retained after verification. The 401.18 MiB
+peak describes only the Silver build.
+
+We repeated the million-row file with a **320 MiB** trigger. RSS triggered
+migration after 460,000 rows. Copying took 9.52 s, peak RSS reached
+325.72 MiB and Silver took 78.09 s. The source and both output checksums
+matched the first trial. Earlier migration saved 74.31 MiB of peak RSS
+at a cost of 12.72 s in this comparison. Checking between blocks allows
+memory to exceed the trigger.
+
+### Worker selection
+
+The [experimental runner](../../scripts/benchmark_parallel_silver.py)
+read the first 50,000 rows of each month. Silver v7 built the reference.
+Each configuration processed the same 600,000 records four times in new
+directories. Execution order rotated one place each round. Timings include
+worker startup, coordinator checks, ordered publication and shutdown.
+Outside the timer, we compared counts and checksums of both Parquet
+files per source against the reference.
+
+The **2 GiB** Silver budget is a planning assumption. We reserved 256 MiB
+for the coordinator and 512 MiB per worker, with a 448 MiB trigger and
+64 MiB of nominal headroom per worker. Both the reservation and the
+highest measured peak had to fit. We selected the fewest workers within
+5% of the best eligible median. The operating system did not enforce
+these limits.
+
+| Workers | Median | Highest combined peak | Reservation including coordinator |
+| ---: | ---: | ---: | ---: |
+| 1 | 24.25 s | 357.08 MiB | 768 MiB |
+| 2 | 18.81 s | 567.87 MiB | 1,280 MiB |
+| **3** | **12.16 s** | **781.32 MiB** | **1,792 MiB** |
+| 4 | 10.15 s | 979.59 MiB | 2,304 MiB |
+
+Four workers were fastest on the sample. Their full-month reservation
+exceeded the budget. We selected **three** for annual validation. All 16
+measurements preserved Silver v7 results. The first row includes one worker
+running separately from the coordinator.
+
+### Concurrency and recovery
+
+The coordinator completes Bronze, schedules one task per distinct source
+and publishes Silver in input order. Workers write to private directories
+by digest with their own locks and journals. The coordinator checks Bronze,
+manifests and counts, renames each completed directory and records publication
+in the shared journal. Gold starts after workers exit. Only the coordinator
+writes to the catalog. Full replay skips worker startup.
+
+[Recovery tests](../../tests/test_benchmark_year.py) cover contention for
+the coordinator lock, failure before the second Silver publication and
+abrupt exit after Gold publication before the catalog transaction. The first
+failure reuses the first published Silver output and the second verified
+private output. In the second case, the next run marks its predecessor as
+interrupted and reuses all five stages for two sources. Both scenarios end
+with a single registered batch.
+
+Only this runner takes the coordinator lock. Keep the run directory private.
+An interruption may leave private results until recovery. The catalog tracks
+ordered publication. It does not yet show live block progress across workers.
+
+The [sampler](../../scripts/benchmark_memory.py) measures resident memory
+at phase boundaries and approximately every 100 ms. Silver sums the
+coordinator and its live descendants at each sample. Shared pages can
+count more than once and short spikes may be missed. Bronze and Gold
+run in the coordinator. Peaks include memory already resident at entry.
+The earlier sequential peak of 526.87 MiB covers a single process sampled
+every 250 ms across the whole pipeline.
+
+### Twelve months with three workers
+
+| Phase | Fresh build | Peak RSS | Replay | Replay peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Bronze | 9.20 s | 110.12 MiB | 9.61 s | 237.94 MiB |
+| Silver | 128.06 s | 1,186.84 MiB | 3.35 s | 237.07 MiB |
+| Gold | 143.30 s | 387.63 MiB | 3.45 s | 293.00 MiB |
+| Pipeline including catalog registration | **280.71 s** | **1,186.84 MiB** | **16.45 s** | **293.00 MiB** |
+
+The fresh build saved **122.26 s (30.34%)** against the 402.97 s sequential
+experiment with options 5, 6 and 7. The reduction was **69.81%** against the
+929.81 s production reference with Gold C. Gold now accounted for **51.05%**
+of runtime. Replay reused all 25 stages and took about a second longer than
+the previous 15.44 s. These times exclude the audit and queries.
+
+The pipeline peak in the table is the largest sample across the three phases.
+In `memory-fresh.json` and `memory-replay.json`, Silver duration includes
+the entire worker lifecycle. The earlier 260.96 s summed sequential stages.
+The catalog now measures coordinator wait, verification and publication.
+CPU and I/O counters in `fresh.json` also cover only the coordinator.
+`silver-experiment.json` records work by source. A worker handles several
+months and its lifetime peak carries over between tasks.
+
+Each worker built four months without migrating to SQLite. The highest
+individual worker peak was 404.40 MiB. Validation checked 12 sources, 12
+Silver manifests (except creation time), checksums of 24 Silver and three
+Gold Parquet files, batch identity, Silver journals and catalog integrity.
+The audit covered all 365 days and all 7,001,619 records were retained.
+The overall summary, 12 months, 14 carriers and 6,938 routes matched the
+sequential run across all fields.
+
+### Query memory after the build
+
+The [query benchmark](../../scripts/benchmark_memory.py) opened the Gold
+batch in a new process and ran five queries per grouping in the same session.
+We measured this phase again because automated tests overlapped part of the
+annual query run. The build, replay and audit had already finished.
+The timings below come from `memory-queries.json`.
+
+The session took **144.24 s** and peaked at **4,118.41 MiB (4.02 GiB)**.
+Median times were 3.83 s overall, 6.24 s by month, 8.15 s by carrier and
+10.79 s by route. Each query returns every group for that dimension.
+The order was fixed and the peak covers the entire session. Attributing
+memory to individual dimensions would require separate measurements.
+The 2 GiB budget covers Silver alone. Capacity planning for the full
+application should also investigate memory use in long analytical sessions.
+
+### Decision for future implementation
+
+Keep **5, 6 and 7** together as candidates with automatic SQLite migration.
+Prioritize sequential integration to preserve a single publication path.
+Treat parallel processing as a separate option. Three workers were a good
+fit for independent files on this machine. A single large CSV still uses
+one worker.
+
+Annual results come from one run per configuration at different times.
+We did not process multiple five-million-row files concurrently or enforce a
+physical memory limit. Before enabling concurrency outside the experiment,
+size reservations against available RAM and disk, define recovery for orphaned
+directories and integrate worker progress into observability. Production
+code remains unchanged.
+
+### Reproducing the scale tests
+
+Use both previous references and fresh output directories. The annual
+command below reproduces the selection on this machine. Check
+`sweep-713-01/summary.json` for the worker count on another host.
+Scale and sample scratch files are removed at the end. Measurements and
+the annual run remain under `data/bts-2025/`.
+
+```powershell
+uv run --locked python -m scripts.benchmark_silver_scale --reference data/bts-2025/production-01 --output data/bts-2025/scale-713-01
+uv run --locked python -m scripts.benchmark_silver_scale --reference data/bts-2025/production-01 --output data/bts-2025/scale-713-rss-01 --rows 1000000 --rss-mib 320
+uv run --locked python -m scripts.benchmark_parallel_silver sweep --reference data/bts-2025/production-01 --rows 50000 --repeat 4 --output data/bts-2025/sweep-713-01
+uv run --locked python -m scripts.benchmark_parallel_silver annual --inputs data/bts-2025 --year 2025 --repeat 5 --workers 3 --output data/bts-2025/parallel-713-01
+uv run --locked python -m scripts.compare_silver_years --reference data/bts-2025/silver-712-01 --candidate data/bts-2025/parallel-713-01 --output data/bts-2025/parallel-713-01/comparison.json
+$batch = (Get-Content data/bts-2025/parallel-713-01/comparison.json -Raw | ConvertFrom-Json).batch_id
+uv run --locked python -m scripts.benchmark_memory --batch "data/bts-2025/parallel-713-01/gold/${batch}-v2" --repeat 5 --output data/bts-2025/parallel-713-01/memory-queries.json
 ```
 
 ## How to reproduce this run

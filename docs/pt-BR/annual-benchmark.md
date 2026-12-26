@@ -16,6 +16,9 @@ detalha o custo observado e as três alternativas testadas. O
 [benchmark isolado](#benchmark-isolado-da-deduplicação) mede o custo adicional
 da deduplicação. O comando `aeroflow benchmark` mede consultas em um lote pronto.
 
+Os [ensaios de escala da Silver](#memória-escala-e-paralelismo) cobrem arquivos
+grandes, migração para SQLite e a rodada anual com três processos de trabalho.
+
 ## Validação anual da configuração C
 
 A referência A indexava cada linha no SQLite. O experimento C testou a escolha
@@ -802,13 +805,10 @@ incluem ano bissexto e adulterações do manifesto, do diário e do catálogo.
 
 ### Decisão de adoção
 
-Recomendamos integrar as alternativas 5, 6 e 7 em uma mudança futura, ainda
-sequencial, reutilizando um único fluxo de publicação. Antes da adoção,
-validar a margem de memória em arquivos maiores e em ambiente com RAM limitada,
-com medições por etapa e transferência para SQLite em escala real. A execução
-atual continua experimental. Há uma rodada anual de cada versão no mesmo
-ambiente, em horários diferentes. O custo de transferir o índice para disco
-não aparece no resultado anual.
+Essa rodada qualificou as alternativas 5, 6 e 7 para os próximos testes.
+Cada versão rodou uma vez no mesmo ambiente, em horários diferentes.
+Nenhuma fonte mensal acionou a migração. Os [ensaios de escala](#memória-escala-e-paralelismo)
+medem esse custo separadamente e avaliam a execução paralela.
 
 Para reproduzir, mantenha a [referência anual](#como-reproduzir-a-rodada)
 em `production-01` e use uma pasta nova para o experimento. O arquivo
@@ -818,6 +818,184 @@ O comparador grava `comparison.json` após conferir a equivalência.
 ```powershell
 uv run --locked python -m scripts.benchmark_silver_year --inputs data/bts-2025 --output data/bts-2025/silver-712-01 --year 2025 --repeat 5
 uv run --locked python -m scripts.compare_silver_years --reference data/bts-2025/production-01 --candidate data/bts-2025/silver-712-01 --output data/bts-2025/silver-712-01/comparison.json
+```
+
+## Memória, escala e paralelismo
+
+### O que acontece acima de 700 mil linhas
+
+O [ensaio de escala](../../scripts/benchmark_silver_scale.py) concatenou
+registros reais de 2025 em ordem mensal, com um cabeçalho e três controles
+no fim de cada arquivo. Cada tamanho rodou uma vez em processo novo. Os
+tempos da Silver excluem a montagem do CSV, a Bronze e a conferência externa.
+
+| Linhas, incluindo controles | Silver | Pico RSS da Silver | Cópia dos índices | SQLite temporário |
+| ---: | ---: | ---: | ---: | ---: |
+| 1.000.000 | 65,37 s | 400,03 MiB | 15,96 s | 243,25 MB |
+| 2.000.000 | 159,70 s | 403,07 MiB | 16,66 s | 486,33 MB |
+| 5.000.000 | 427,79 s | 401,18 MiB | 16,39 s | 1.223,18 MB |
+
+Os dois conjuntos migraram após 700.000 linhas nos três casos, antes de
+atingir 512 MiB. A cópia já está incluída no tempo da Silver. O tamanho do
+SQLite corresponde ao arquivo principal antes do fechamento. O pico de
+RAM da construção variou pouco, mas a vazão caiu de 15,3 mil para 11,7 mil
+linhas/s. Para arquivos grandes, reserve espaço também para CSV, Bronze,
+Parquets, diários e escritas simultâneas.
+
+Conferimos os campos dos Parquets mensais em blocos, o novo identificador da
+fonte e a numeração das linhas. Após a migração, a cópia da primeira linha
+recebeu as duas flags, a alteração de `Tail_Number` repetiu apenas a chave e
+a linha com duas colunas foi para quarentena. A repetição reutilizou a saída.
+A conferência externa antecede essa repetição no mesmo processo. Com 5 milhões,
+o RSS chegou a 836,11 MiB durante o reuso, incluindo memória retida da
+conferência. O pico de 401,18 MiB descreve apenas a construção da Silver.
+
+Repetimos o arquivo de 1 milhão com gatilho de **320 MiB**. A memória
+acionou a migração após 460.000 linhas. A cópia levou 9,52 s, o pico foi
+de 325,72 MiB e a Silver levou 78,09 s. O hash da fonte e os dois hashes
+de saída coincidiram com o primeiro ensaio. Antecipar a migração poupou
+74,31 MiB no pico e custou 12,72 s nesta comparação. A verificação entre
+blocos permite ultrapassar o gatilho.
+
+### Escolha do número de processos
+
+O [executor experimental](../../scripts/benchmark_parallel_silver.py)
+leu as primeiras 50.000 linhas de cada mês. A referência foi construída
+com a Silver v7. Cada configuração processou as mesmas 600.000 linhas
+quatro vezes em diretórios novos. A ordem girou uma posição a cada
+rodada. O tempo inclui criação dos processos, verificação pelo coordenador,
+publicação em ordem e encerramento. Fora do cronômetro, comparamos contagens
+e hashes dos dois Parquets de cada fonte com a referência.
+
+O orçamento de **2 GiB** é uma hipótese de planejamento para a Silver.
+Reservamos 256 MiB para o coordenador e 512 MiB por processo de trabalho,
+com gatilho de 448 MiB e margem nominal de 64 MiB por processo. A seleção
+exige que tanto a reserva quanto o maior pico observado caibam no orçamento.
+Entre as configurações elegíveis, escolhemos a menor que ficou até 5% da
+melhor mediana. O sistema operacional não impôs esses limites.
+
+| Processos de trabalho | Mediana | Maior pico conjunto | Reserva com coordenador |
+| ---: | ---: | ---: | ---: |
+| 1 | 24,25 s | 357,08 MiB | 768 MiB |
+| 2 | 18,81 s | 567,87 MiB | 1.280 MiB |
+| **3** | **12,16 s** | **781,32 MiB** | **1.792 MiB** |
+| 4 | 10,15 s | 979,59 MiB | 2.304 MiB |
+
+Quatro processos foram mais rápidos na amostra. A reserva para meses
+completos excedeu o orçamento. Selecionamos **três** para a rodada anual.
+As 16 medições mantiveram os resultados da Silver v7. A primeira linha
+inclui um processo de trabalho separado do coordenador.
+
+### Concorrência e recuperação
+
+O coordenador conclui a Bronze, distribui uma tarefa por fonte distinta
+e publica a Silver na ordem de entrada. Cada processo escreve em uma pasta
+privada por hash, com diário e bloqueio próprios. O coordenador confere
+Bronze, manifesto e contagens, renomeia a pasta pronta e registra a publicação
+no diário compartilhado. A Gold começa após o encerramento dos processos.
+Somente o coordenador escreve no catálogo. Uma repetição completa dispensa
+a criação de processos.
+
+Os [testes de recuperação](../../tests/test_benchmark_year.py) cobrem
+contenção pelo mesmo bloqueio do coordenador, falha antes da segunda
+publicação Silver e encerramento abrupto após a Gold, antes da transação
+do catálogo. O primeiro caso de falha reaproveita a primeira Silver publicada
+e a segunda saída privada verificada. No segundo, a próxima execução marca a
+anterior como interrompida e reutiliza as cinco etapas das duas fontes.
+Cada cenário termina com um único lote registrado.
+
+O bloqueio é exclusivo deste executor. A pasta da rodada deve ser privada.
+Uma interrupção pode deixar resultados privados até a retomada. O catálogo
+mostra o avanço da publicação em ordem. O trabalho dos demais processos
+ainda não aparece em tempo real por bloco.
+
+O [monitor](../../scripts/benchmark_memory.py) mede a memória residente
+nas extremidades de cada fase e aproximadamente a cada 100 ms. Na Silver,
+soma o coordenador e seus descendentes ativos em cada amostra. Páginas
+compartilhadas podem ser contadas mais de uma vez e picos curtos podem
+escapar. Bronze e Gold rodam no coordenador. Os picos incluem memória já
+residente no início da fase. O pico sequencial anterior de 526,87 MiB
+abrange o pipeline inteiro em um processo amostrado a cada 250 ms.
+
+### Doze meses com três processos de trabalho
+
+| Fase | Primeira carga | Pico RSS | Repetição | Pico RSS na repetição |
+| --- | ---: | ---: | ---: | ---: |
+| Bronze | 9,20 s | 110,12 MiB | 9,61 s | 237,94 MiB |
+| Silver | 128,06 s | 1.186,84 MiB | 3,35 s | 237,07 MiB |
+| Gold | 143,30 s | 387,63 MiB | 3,45 s | 293,00 MiB |
+| Pipeline com registro no catálogo | **280,71 s** | **1.186,84 MiB** | **16,45 s** | **293,00 MiB** |
+
+A primeira carga economizou **122,26 s (30,34%)** em relação aos 402,97 s
+do experimento sequencial com as alternativas 5, 6 e 7. A redução foi de
+**69,81%** sobre os 929,81 s da referência de produção com Gold C.
+A Gold passou a responder por **51,05%** da duração. A repetição reutilizou
+as 25 etapas e levou cerca de um segundo a mais que os 15,44 s anteriores.
+Auditoria e consultas ficam fora desses tempos.
+
+O pico do pipeline na tabela é a maior amostra entre as três fases.
+Em `memory-fresh.json` e `memory-replay.json`, a duração da Silver inclui
+todo o ciclo dos processos. Os 260,96 s anteriores somavam as etapas
+sequenciais. Agora o catálogo mede espera, verificação e publicação pelo
+coordenador. Os contadores de CPU e E/S de `fresh.json` também se limitam ao
+coordenador. O arquivo `silver-experiment.json` registra o trabalho por fonte.
+Um mesmo processo atende vários meses e seu pico histórico é cumulativo.
+
+Cada processo construiu quatro meses, sem migrar para SQLite. O maior
+pico individual foi de 404,40 MiB. A validação conferiu as 12 fontes, os
+12 manifestos Silver (exceto a data de criação), os hashes dos 24 Parquets
+Silver e dos três Parquets Gold, o identificador do lote, os diários Silver
+e a integridade do catálogo. A auditoria cobriu os 365 dias e os 7.001.619
+registros foram mantidos. O resumo geral, os 12 meses, as 14 companhias e
+as 6.938 rotas coincidiram com a rodada sequencial em todos os campos.
+
+### Memória das consultas após a carga
+
+O [ensaio de consultas](../../scripts/benchmark_memory.py) abriu o lote Gold
+em um processo novo e executou cinco consultas por agrupamento na mesma
+sessão. Medimos essa fase novamente porque os testes automatizados rodaram
+durante parte das consultas da rodada anual. A carga, a repetição e a
+auditoria já haviam terminado. Usamos `memory-queries.json` para os tempos.
+
+A sessão levou **144,24 s** com pico de **4.118,41 MiB (4,02 GiB)**.
+As medianas foram 3,83 s para o resumo geral, 6,24 s por mês, 8,15 s por
+companhia e 10,79 s por rota. Cada consulta devolve todos os grupos da
+dimensão. A ordem foi fixa e o pico cobre a sessão inteira. Uma medição
+isolada por dimensão seria necessária para atribuir o consumo. O orçamento
+de 2 GiB cobre somente a Silver. Para dimensionar a aplicação completa,
+investigar também o uso de memória durante sessões longas de análise.
+
+### Decisão para implementação futura
+
+Manter **5, 6 e 7** como candidatas em conjunto, com migração automática
+para SQLite. Priorizar a integração sequencial para preservar um único
+fluxo de publicação. Tratar o paralelismo como opção separada. Três processos
+foram uma boa escolha nesta máquina para vários arquivos independentes.
+Um único CSV grande continua usando um processo de trabalho.
+
+O resultado anual vem de uma execução por configuração em horários distintos.
+Não medimos vários arquivos de 5 milhões em paralelo nem impusemos um limite
+físico de memória. Antes de ativar a concorrência fora do ensaio, dimensionar
+a reserva conforme a RAM e o disco disponíveis, definir recuperação de pastas
+órfãs e integrar o progresso dos processos à observabilidade. O código de
+produção permanece inalterado.
+
+### Reprodução dos ensaios de escala
+
+Use as duas referências anteriores e diretórios novos de saída.
+O comando anual abaixo reproduz a escolha desta máquina. Consulte
+`sweep-713-01/summary.json` para escolher a quantidade de processos em
+outro ambiente. Os arquivos temporários dos ensaios de escala e das amostras
+são removidos ao final. As medições e a rodada anual ficam em `data/bts-2025/`.
+
+```powershell
+uv run --locked python -m scripts.benchmark_silver_scale --reference data/bts-2025/production-01 --output data/bts-2025/scale-713-01
+uv run --locked python -m scripts.benchmark_silver_scale --reference data/bts-2025/production-01 --output data/bts-2025/scale-713-rss-01 --rows 1000000 --rss-mib 320
+uv run --locked python -m scripts.benchmark_parallel_silver sweep --reference data/bts-2025/production-01 --rows 50000 --repeat 4 --output data/bts-2025/sweep-713-01
+uv run --locked python -m scripts.benchmark_parallel_silver annual --inputs data/bts-2025 --year 2025 --repeat 5 --workers 3 --output data/bts-2025/parallel-713-01
+uv run --locked python -m scripts.compare_silver_years --reference data/bts-2025/silver-712-01 --candidate data/bts-2025/parallel-713-01 --output data/bts-2025/parallel-713-01/comparison.json
+$batch = (Get-Content data/bts-2025/parallel-713-01/comparison.json -Raw | ConvertFrom-Json).batch_id
+uv run --locked python -m scripts.benchmark_memory --batch "data/bts-2025/parallel-713-01/gold/${batch}-v2" --repeat 5 --output data/bts-2025/parallel-713-01/memory-queries.json
 ```
 
 ## Como reproduzir a rodada

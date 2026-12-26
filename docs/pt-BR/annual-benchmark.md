@@ -42,7 +42,7 @@ As 365 datas eram disjuntas entre fontes e a Silver não sinalizou cópias
 internas. O experimento ainda criava um banco vazio. A versão integrada
 dispensou tanto o banco quanto o arquivo auxiliar. Em relação à referência A, o tempo
 da Gold caiu **98,36%** e o pico de memória do processo subiu **65,77 MB**.
-A Silver passou a ocupar **84,41%** do tempo total.
+A [Silver](#diagnóstico-da-silver) passou a ocupar **84,41%** do tempo total.
 
 **Equivalência.** A [comparação independente](../../scripts/compare_gold_years.py)
 confirmou o mesmo lote, manifesto, hashes dos três Parquets e auditoria.
@@ -495,6 +495,101 @@ Dos voos cancelados, 4.285 tinham atraso de partida preenchido. Eles entraram
 na taxa de cancelamento e ficaram fora das duas taxas de atraso. Em setembro,
 um voo sem cancelamento nem desvio estava sem medida de atraso na chegada.
 Ele permaneceu no lote e ficou fora do denominador desse indicador.
+
+## Diagnóstico da Silver
+
+A [Silver v7](../../src/aeroflow/validation/silver.py) consumiu **784,81 s**
+na rodada integrada, ou **8.921 linhas/s**. Na repetição, verificar os 12 lotes
+existentes levou 2,81 s. O custo da primeira carga ficou entre 111,07 e
+113,59 µs por linha nos 12 meses. Julho teve a maior duração (70,68 s) e
+o maior volume (631.428 linhas), com custo por linha próximo da média (112,09 µs).
+
+Cada arquivo tem dois controles independentes em `duplicates.sqlite3`.
+A tabela `seen` recebe o SHA-256 da linha original serializada em JSON
+(32 bytes). A tabela `candidate_keys` recebe o hash hexadecimal da chave
+normalizada (64 caracteres) quando os seis campos estão disponíveis. Em
+2025, todas as linhas eram elegíveis. Foram **14.003.238 tentativas de
+inserção** sem repetições. A Silver marca as ocorrências e conserva as linhas.
+Uma linha em quarentena também pode ter chave completa.
+
+### O que medimos em julho
+
+O monitor anual encontrou 2.847 das 3.008 amostras de `aeroflow.validation`
+nas duas chamadas de inserção. Os 94,65% descrevem a frequência das amostras.
+O escalonamento da thread de monitoramento pode favorecer chamadas nativas.
+
+O [diagnóstico isolado](../../scripts/benchmark_silver.py) reconstruiu julho
+em duas pastas temporárias. A chamada direta levou **64,32 s** e a execução
+com `cProfile` levou 89,09 s. Ambas reproduziram o manifesto de referência
+(exceto o horário), incluindo os hashes dos Parquets de aceitos e quarentena.
+A execução direta não inclui a orquestração anual. Com o profiler, as chamadas
+SQLite de `_build_batch` acumularam 24,90 s, `validate_row` acumulou 30,76 s
+e `flush` levou 2,80 s. A instrumentação afeta principalmente as funções
+com muitas chamadas internas.
+
+Medimos a preparação novamente sem o profiler. Os cronômetros por linha
+excluem a leitura de CSV e Parquet e incluem o custo de consultar o relógio.
+As chaves candidatas reconstruídas coincidiram com as publicadas.
+
+| Operação | Mediana de 3 leituras |
+| --- | ---: |
+| [Validação e normalização](../../src/aeroflow/validation/silver_schema.py) | 10,63 s |
+| JSON e hash da linha original | 5,84 s |
+| Montagem e hash da chave candidata | 3,54 s |
+| Associação de colunas a valores | 3,04 s |
+
+### Custo dos índices
+
+Reutilizamos as mesmas chaves em memória, na ordem do CSV. Cada rodada
+alternou a ordem dos quatro cenários. Cada cenário abriu um banco novo com
+os mesmos tipos e comandos da Silver e conferiu cada sinal de repetição
+ativo. O cronômetro excluiu a preparação, a criação das tabelas e o fechamento.
+
+No SQLite 3.50.4, o esquema criou uma tabela e um índice automático de chave
+primária para cada controle. O banco usou páginas de 4.096 bytes e
+`cache_size = -2000`. O tamanho lógico abaixo é o número de páginas
+multiplicado pelo tamanho de página antes de fechar a conexão.
+
+| Medianas de 4 rodadas | Tempo | Leitura do processo | Escrita do processo | Banco lógico |
+| --- | ---: | ---: | ---: | ---: |
+| Controle sem inserções | 0,06 s | 0 GB | 0 GB | 0 MB |
+| Somente linha exata | 7,34 s | 2,43 GB | 2,43 GB | 54,53 MB |
+| Somente chave candidata | 9,18 s | 3,76 GB | 3,14 GB | 99,07 MB |
+| Ambos | 18,49 s | 7,80 GB | 6,28 GB | 153,60 MB |
+
+A mediana da diferença entre ambos e o controle foi **18,43 s**.
+Com os dois índices, blocos consecutivos de 100.000 linhas levaram 1,82,
+2,73, 2,98, 3,15, 3,32 e 3,36 s de mediana. O trecho final de 31.428 linhas
+ficou fora dessa comparação. O crescimento do banco e a competição por cache
+podem explicar a desaceleração. Os contadores de E/S incluem operações em
+cache e não medem diretamente o tráfego físico do SSD. Na reconstrução direta
+de julho, o processo leu 8,77 GB e escreveu 6,33 GB. O volume de escrita
+próximo ao ensaio dos índices reforça a prioridade de investigar o SQLite.
+
+### Próximo experimento
+
+Testar primeiro a representação binária da chave candidata apenas no SQLite
+temporário, mantendo o hexadecimal no Parquet. Medir separadamente o efeito
+de `WITHOUT ROWID` e do tamanho do cache. Investigar separadamente as
+conversões numéricas e de horário de `validate_row`.
+O perfil registrou 6.314.280 chamadas de `_number` em julho.
+
+Os tempos dos ensaios isolados não devem ser somados nem extrapolados para
+o ano. Julho não contém rejeições ou duplicatas. Os [testes](../../tests/test_benchmark_silver.py)
+incluem cópias, chaves iguais em registros diferentes, quarentena com e sem
+chave, largura inválida e divergência de indicadores. Qualquer otimização
+deve preservar essas distinções, os motivos e a posição de cada linha.
+
+Para reproduzir após a [rodada anual](#como-reproduzir-a-rodada), use uma
+pasta nova. `profile.json` e `standalone.json` registram as reconstruções.
+`preparation.json` e `indexes.json` guardam as rodadas e medianas. As chaves
+ficam em memória apenas durante o diagnóstico.
+
+```powershell
+$id = "8e1889b42eb9a78bad273d7bb415305e4fe86af4d154fe40203484c402081eb5"
+uv run --locked python -m scripts.benchmark_silver --source "data/bts-2025/production-01/bronze/$id.raw" --output data/bts-2025/silver-july-01 --profile --prepare-repeat 3 --repeat 4
+uv run --locked python -c "import pstats; pstats.Stats('data/bts-2025/silver-july-01/silver.prof').strip_dirs().sort_stats('cumulative').print_stats(30)"
+```
 
 ## Como reproduzir a rodada
 

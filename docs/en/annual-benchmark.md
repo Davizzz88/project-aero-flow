@@ -41,7 +41,7 @@ Each run built 25 stages in a fresh directory and replayed the selection in the 
 were disjoint across sources and Silver flagged no internal copies. The
 experiment still created an empty database. Integrated C skips both the
 database and the auxiliary file. Compared with A, Gold time fell **98.36%**
-and peak process memory rose **65.77 MB**. Silver now accounts for **84.41%**
+and peak process memory rose **65.77 MB**. [Silver](#silver-diagnostics) now accounts for **84.41%**
 of total runtime.
 
 **Equivalence.** The [independent comparison](../../scripts/compare_gold_years.py)
@@ -492,6 +492,101 @@ Of the cancelled flights, 4,285 had a recorded departure delay. They counted
 toward the cancellation rate and stayed outside both delay rates. In September,
 one flight with neither cancellation nor diversion lacked an arrival delay
 measurement. It stayed in the batch and outside the arrival delay denominator.
+
+## Silver diagnostics
+
+[Silver v7](../../src/aeroflow/validation/silver.py) took **784.81 s** in the
+integrated run, or **8,921 rows/s**. Verifying all 12 existing batches on
+replay took 2.81 s. Fresh builds ranged from 111.07 to 113.59 µs per row
+across the 12 months. July took the longest (70.68 s) and had the most
+records (631,428). Its cost per row was close to the annual average of 112.09 µs.
+
+Each source has two independent checks in `duplicates.sqlite3`. The `seen`
+table takes the SHA-256 digest of the original JSON-encoded row (32 bytes).
+The `candidate_keys` table takes the hexadecimal digest of the normalized key
+(64 characters) when all six fields are available. Every row in 2025 was
+eligible. This produced **14,003,238 insert attempts** with no repeats.
+Silver flags occurrences and keeps the rows. Even a quarantined row can
+have a complete key.
+
+### What we measured in July
+
+The annual monitor captured 2,847 of 3,008 samples from `aeroflow.validation`
+in the two insert calls. The 94.65% figure describes sample frequency.
+Scheduling of the monitoring thread can favor native calls.
+
+The [isolated benchmark](../../scripts/benchmark_silver.py) rebuilt July in
+two temporary directories. The direct call took **64.32 s** and the run
+with `cProfile` took 89.09 s. Both reproduced the reference manifest except
+for the timestamp, including checksums for accepted and quarantined Parquet
+files. The direct call excludes annual orchestration. Under the profiler,
+SQLite calls from `_build_batch` took 24.90 s, `validate_row` took 30.76 s
+and `flush` took 2.80 s cumulatively. Instrumentation especially affects
+functions with many nested calls.
+
+We timed preparation again without the profiler. Per-row timers exclude
+CSV and Parquet reads and include clock overhead. Reconstructed candidate
+keys matched the published values.
+
+| Operation | Median of 3 passes |
+| --- | ---: |
+| [Validation and normalization](../../src/aeroflow/validation/silver_schema.py) | 10.63 s |
+| Original row JSON and digest | 5.84 s |
+| Candidate key construction and digest | 3.54 s |
+| Mapping column names to values | 3.04 s |
+
+### Index costs
+
+We reused the same keys in memory in CSV order, rotating the four scenarios
+each round. Each scenario opened a fresh database using Silver's column types
+and statements. We checked every active repeat flag against published values.
+Timing excluded preparation, table creation and closing the connection.
+
+On SQLite 3.50.4 the schema created a table and an automatic primary key
+index for each check. The database used 4,096-byte pages and
+`cache_size = -2000`. Logical size below is page count times page size
+before closing the connection.
+
+| Medians of 4 rounds | Time | Process reads | Process writes | Logical database |
+| --- | ---: | ---: | ---: | ---: |
+| Control without inserts | 0.06 s | 0 GB | 0 GB | 0 MB |
+| Exact row only | 7.34 s | 2.43 GB | 2.43 GB | 54.53 MB |
+| Candidate key only | 9.18 s | 3.76 GB | 3.14 GB | 99.07 MB |
+| Both | 18.49 s | 7.80 GB | 6.28 GB | 153.60 MB |
+
+The median paired difference between both indexes and the control was
+**18.43 s**. With both enabled, consecutive blocks of 100,000 rows took
+1.82, 2.73, 2.98, 3.15, 3.32 and 3.36 s at the median. This comparison
+excludes the final 31,428 rows. Database growth and cache contention could
+explain the slowdown. Process I/O counters include cached operations and
+cannot directly measure physical SSD traffic. The standalone July build
+read 8.77 GB and wrote 6.33 GB. The similar write volume in the isolated
+index run supports investigating SQLite first.
+
+### Next experiment
+
+Test binary candidate keys in temporary SQLite storage first, keeping
+hexadecimal values in Parquet. Measure the effects of `WITHOUT ROWID`
+and cache size separately. Investigate numeric and time conversions in
+`validate_row` independently. The profiler recorded 6,314,280 calls to
+`_number` in July.
+
+The isolated timings cannot be added or projected to a full year. July
+contains no rejections or duplicates. The [tests](../../tests/test_benchmark_silver.py)
+cover copies, shared keys across distinct records, quarantine with and
+without a key, invalid width and mismatched flags. Any optimization must
+preserve these distinctions, rejection reasons and row positions.
+
+To reproduce after the [annual run](#how-to-reproduce-this-run), use a new
+directory. `profile.json` and `standalone.json` record the rebuilds.
+`preparation.json` and `indexes.json` contain rounds and medians. The diagnostic
+keeps keys in memory only for the duration of the benchmark.
+
+```powershell
+$id = "8e1889b42eb9a78bad273d7bb415305e4fe86af4d154fe40203484c402081eb5"
+uv run --locked python -m scripts.benchmark_silver --source "data/bts-2025/production-01/bronze/$id.raw" --output data/bts-2025/silver-july-01 --profile --prepare-repeat 3 --repeat 4
+uv run --locked python -c "import pstats; pstats.Stats('data/bts-2025/silver-july-01/silver.prof').strip_dirs().sort_stats('cumulative').print_stats(30)"
+```
 
 ## How to reproduce this run
 

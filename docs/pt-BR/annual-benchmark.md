@@ -43,7 +43,8 @@ internas. O experimento ainda criava um banco vazio. A versão integrada
 dispensou tanto o banco quanto o arquivo auxiliar. Em relação à referência A, o tempo
 da Gold caiu **98,36%** e o pico de memória do processo subiu **65,77 MB**.
 A [Silver](#diagnóstico-da-silver) passou a ocupar **84,41%** do tempo total.
-Veja os [testes de desempenho da Silver](#experimentos-da-silver).
+O [ensaio integrado da Silver](#ensaio-integrado-da-silver) mediu a próxima
+otimização em uma rodada experimental de **6 min 43 s**.
 
 **Equivalência.** A [comparação independente](../../scripts/compare_gold_years.py)
 confirmou o mesmo lote, manifesto, hashes dos três Parquets e auditoria.
@@ -694,8 +695,8 @@ concorrência no catálogo compartilhado, Bronze ou Gold.
 
 ### Decisão e limites
 
-O candidato para um próximo ensaio é `fast` com **um processo**. Ele permite
-medir a integração das transformações antes de introduzir concorrência.
+Selecionamos `fast` para o [ensaio integrado](#ensaio-integrado-da-silver)
+com **um processo**, para medir o efeito das transformações isoladamente.
 Os conjuntos crescem com as chaves distintas. Para entradas maiores ou RAM
 limitada, manter o cache SQLite de 128 MiB como opção de comparação. O
 paralelismo merece uma avaliação separada com um limite de memória e testes
@@ -720,6 +721,103 @@ $feb = "$bronze/fd6b7aa423cfe89be9d8dfa9374ffe23e6d42ea306b710b58313dba0ca0cfa0e
 uv run --locked python -m scripts.benchmark_silver_indexes --source $july --output data/bts-2025/silver-711-indexes --repeat 4
 uv run --locked python -m scripts.benchmark_silver_variants --sources $july --rows 50000 --modes default cache128 sets numeric encoder arrow fast vector --repeat 3 --output data/bts-2025/silver-711-prefix
 uv run --locked python -m scripts.benchmark_silver_variants --sources $july $feb --modes production fast --workers 1 2 --repeat 1 --output data/bts-2025/silver-711-full
+```
+
+## Ensaio integrado da Silver
+
+A rodada de 2025 avalia as alternativas 5, 6 e 7 em sequência, com o mesmo
+pipeline e os mesmos 12 CSVs da referência `production-01`. A Gold usa a
+configuração C nas duas rodadas. O tempo inclui o catálogo, a verificação
+de integridade e a publicação local. A auditoria e as consultas são medidas
+separadamente.
+
+### Escopo e memória
+
+O [executor experimental](../../scripts/benchmark_silver_year.py) substitui
+`_build_batch` temporariamente no processo do benchmark, apenas para o
+diretório Silver da rodada. Ele restaura a função ao sair, inclusive em caso
+de erro. O pipeline conserva os bloqueios, o diário de execuções, os eventos,
+o catálogo e o reuso. O gravador experimental chama os mesmos mecanismos de
+progresso, verificação de manifesto e publicação por renomeação atômica.
+
+Cada fonte começa com dois conjuntos vazios. As conversões otimizadas
+encaminham casos não reconhecidos ao validador v7. O gravador reutiliza o
+codificador JSON. Antes de cada bloco de 10.000 linhas, ele verifica se
+o próximo bloco ultrapassaria **700.000 linhas** na fonte ou se a memória
+residente do processo já atingiu **512 MiB**. Escolhemos limites acima das
+631.428 linhas do maior mês e dos 420,81 MB observados no ensaio anterior.
+
+Se uma condição for atendida, o gravador transfere os dois conjuntos para
+o SQLite temporário com a configuração padrão. O restante da fonte usa o
+mesmo banco. Isso preserva a detecção de repetições anteriores à transferência.
+O limite de RAM é um gatilho entre blocos. A memória pode ultrapassá-lo
+durante um bloco ou durante a transferência.
+
+### Resultado anual com a Gold C
+
+| Medida | Silver v7 atual | Experimento 5 + 6 + 7 |
+| --- | ---: | ---: |
+| Bronze | 6,57 s | 6,22 s |
+| Silver | 784,81 s | 260,96 s |
+| Gold | 137,50 s | 134,88 s |
+| **Pipeline completo** | **929,81 s** | **402,97 s** |
+| Linhas por segundo no pipeline | 7.530 | 17.375 |
+| CPU do processo | 919,11 s | 400,81 s |
+| Pico RSS amostrado no pipeline | 407,36 MB | 552,46 MB |
+| Leituras do processo | 118,78 GB | 34,26 GB |
+| Escritas do processo | 74,05 GB | 5,11 GB |
+| Repetição com 25 etapas reutilizadas | 15,61 s | 15,44 s |
+
+O tempo da Silver caiu **66,75%**, com redução em todos os meses, de
+65,52% em julho a 67,86% em março. A vazão dessa camada passou de 8.921
+para 26.830 linhas/s. O pipeline economizou **8 min 47 s** (56,66%) na
+primeira carga. A Silver ainda representa 64,76% do tempo total. A redução
+de 93,10% nas escritas se refere aos contadores do processo, que incluem
+operações em cache.
+
+**Memória.** O pico amostrado aumentou 145,10 MB e chegou a **526,87 MiB**.
+Nenhum dos 12 arquivos acionou a transferência para SQLite. O maior valor registrado pela
+Silver nas verificações entre blocos e ao encerrar a escrita foi **367,85 MiB**
+em julho.
+O monitor amostra o processo inteiro a cada 250 ms e guarda o máximo sem
+o instante ou a etapa correspondente. Não é possível atribuir esse pico
+a uma camada específica. Estes resultados não garantem uma execução dentro
+de 512 MiB.
+
+### Equivalência e recuperação
+
+A [comparação independente](../../scripts/compare_silver_years.py) verificou
+as 12 fontes Bronze, os manifestos Silver (exceto a data de criação),
+os hashes dos 24 Parquets Silver e os três Parquets Gold. O lote Gold v2,
+a auditoria, o resumo geral e os resultados de 12 meses, 14 companhias e
+6.938 rotas coincidiram. As duas rodadas retiveram 7.001.619 linhas.
+Conferimos as etapas persistidas no catálogo e os registros de execução
+da Silver na primeira carga e na repetição.
+
+Os [testes de falha](../../tests/test_benchmark_silver.py) forçam a migração
+por volume e por RSS, inclusive com duplicatas e quarentena. Cobrem alteração
+de Bronze, falha na escrita após a migração e encerramento do processo antes
+e depois da publicação. Os [testes anuais](../../tests/test_benchmark_year.py)
+incluem ano bissexto e adulterações do manifesto, do diário e do catálogo.
+
+### Decisão de adoção
+
+Recomendamos integrar as alternativas 5, 6 e 7 em uma mudança futura, ainda
+sequencial, reutilizando um único fluxo de publicação. Antes da adoção,
+validar a margem de memória em arquivos maiores e em ambiente com RAM limitada,
+com medições por etapa e transferência para SQLite em escala real. A execução
+atual continua experimental. Há uma rodada anual de cada versão no mesmo
+ambiente, em horários diferentes. O custo de transferir o índice para disco
+não aparece no resultado anual.
+
+Para reproduzir, mantenha a [referência anual](#como-reproduzir-a-rodada)
+em `production-01` e use uma pasta nova para o experimento. O arquivo
+`silver-experiment.json` registra limites, contagens e decisões por fonte.
+O comparador grava `comparison.json` após conferir a equivalência.
+
+```powershell
+uv run --locked python -m scripts.benchmark_silver_year --inputs data/bts-2025 --output data/bts-2025/silver-712-01 --year 2025 --repeat 5
+uv run --locked python -m scripts.compare_silver_years --reference data/bts-2025/production-01 --candidate data/bts-2025/silver-712-01 --output data/bts-2025/silver-712-01/comparison.json
 ```
 
 ## Como reproduzir a rodada

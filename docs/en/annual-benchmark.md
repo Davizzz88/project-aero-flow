@@ -42,7 +42,8 @@ were disjoint across sources and Silver flagged no internal copies. The
 experiment still created an empty database. Integrated C skips both the
 database and the auxiliary file. Compared with A, Gold time fell **98.36%**
 and peak process memory rose **65.77 MB**. [Silver](#silver-diagnostics) now accounts for **84.41%**
-of total runtime. See the [Silver performance tests](#silver-experiments).
+of total runtime. The [integrated Silver trial](#integrated-silver-trial)
+measured the next optimization in an experimental **6 min 43 s** run.
 
 **Equivalence.** The [independent comparison](../../scripts/compare_gold_years.py)
 confirmed the same batch, manifest, checksums of all three Parquet files and
@@ -690,8 +691,8 @@ exercised concurrent access to the shared catalog, Bronze or Gold.
 
 ### Decision and limits
 
-The candidate for the next trial is `fast` with **one worker**. This lets
-us measure integration of the transformations before adding concurrency.
+We selected `fast` for the [integrated trial](#integrated-silver-trial)
+with **one worker** to measure the transformations independently.
 Sets grow with distinct keys. For larger inputs or limited RAM, retain the
 128 MiB SQLite cache as a comparison option. Evaluate parallelism separately
 with a memory budget and tests for failure, recovery, publication and reuse
@@ -716,6 +717,98 @@ $feb = "$bronze/fd6b7aa423cfe89be9d8dfa9374ffe23e6d42ea306b710b58313dba0ca0cfa0e
 uv run --locked python -m scripts.benchmark_silver_indexes --source $july --output data/bts-2025/silver-711-indexes --repeat 4
 uv run --locked python -m scripts.benchmark_silver_variants --sources $july --rows 50000 --modes default cache128 sets numeric encoder arrow fast vector --repeat 3 --output data/bts-2025/silver-711-prefix
 uv run --locked python -m scripts.benchmark_silver_variants --sources $july $feb --modes production fast --workers 1 2 --repeat 1 --output data/bts-2025/silver-711-full
+```
+
+## Integrated Silver trial
+
+The 2025 run evaluates options 5, 6 and 7 together in a sequential pipeline
+using the same 12 CSV files as the `production-01` reference. Both runs
+use Gold configuration C. Timing includes the catalog, integrity checks
+and local publication. The audit and queries are timed separately.
+
+### Scope and memory
+
+The [experimental runner](../../scripts/benchmark_silver_year.py) temporarily
+replaces `_build_batch` in the benchmark process for the run's Silver directory
+only. It restores the function on exit, including on failure. The pipeline
+retains locks, run journals, events, catalog integration and reuse. The
+experimental writer calls the same progress, manifest verification and
+atomic rename mechanisms.
+
+Each source starts with two empty sets. Optimized conversions defer unsupported
+cases to the v7 validator. The writer reuses the JSON encoder. Before each
+10,000-row block it checks whether the next block would exceed **700,000
+rows** for the source or the process RSS has reached **512 MiB**. We selected
+limits above the largest month of 631,428 rows and the 420.81 MB measured in
+the previous experiment.
+
+If either condition holds, the writer transfers both sets to a temporary
+SQLite database using default settings. The remaining rows use that database,
+preserving detection of repeats across the transition. The memory threshold
+triggers a check between blocks. Memory can exceed it during a block or
+during migration.
+
+### Annual results with Gold C
+
+| Measure | Current Silver v7 | Experiment 5 + 6 + 7 |
+| --- | ---: | ---: |
+| Bronze | 6.57 s | 6.22 s |
+| Silver | 784.81 s | 260.96 s |
+| Gold | 137.50 s | 134.88 s |
+| **Full pipeline** | **929.81 s** | **402.97 s** |
+| Pipeline rows per second | 7,530 | 17,375 |
+| Process CPU | 919.11 s | 400.81 s |
+| Sampled pipeline peak RSS | 407.36 MB | 552.46 MB |
+| Process reads | 118.78 GB | 34.26 GB |
+| Process writes | 74.05 GB | 5.11 GB |
+| Replay with 25 reused stages | 15.61 s | 15.44 s |
+
+Silver time fell **66.75%**. Every month improved, from 65.52% in July
+to 67.86% in March. Throughput in this layer rose from 8,921 to 26,830
+rows/s. The pipeline saved **8 min 47 s** (56.66%) on the fresh build.
+Silver still accounts for 64.76% of total time. The 93.10% drop in writes
+refers to process counters, which include cached operations.
+
+**Memory.** Sampled peak RSS rose by 145.10 MB to **526.87 MiB**.
+None of the 12 files triggered migration to SQLite. The highest RSS observed
+by Silver at block boundaries and after writing was **367.85 MiB** in July.
+The monitor samples the whole process every 250 ms and saves the maximum
+without its time or stage. We cannot attribute this peak to a specific
+layer. These results do not guarantee operation within 512 MiB.
+
+### Equivalence and recovery
+
+The [independent comparison](../../scripts/compare_silver_years.py) verified
+the 12 Bronze sources, Silver manifests (except creation time), checksums
+for all 24 Silver Parquet files and the three Gold Parquet files. The Gold v2
+batch, audit, overall summary and results for 12 months, 14 carriers and
+6,938 routes matched. Both runs retained 7,001,619 rows. We checked persisted
+catalog stages and Silver journal records on the fresh build and replay.
+
+[Failure tests](../../tests/test_benchmark_silver.py) force migration by
+row count and RSS, including duplicates and quarantine. They cover a Bronze
+change, a write failure after migration and process termination before and
+after publication. [Annual tests](../../tests/test_benchmark_year.py) cover
+a leap year and altered manifest, journal and catalog records.
+
+### Adoption decision
+
+We recommend integrating options 5, 6 and 7 in a future change, keeping
+execution sequential and sharing one publication path. Before adoption,
+validate memory headroom with larger files and constrained RAM, measuring
+each stage and testing migration to SQLite at scale. The current run remains
+experimental. Each version ran once in the same environment at different
+times. Annual timing excludes the cost of migrating the index to disk
+because no source triggered it.
+
+To reproduce, keep the [annual reference](#how-to-reproduce-this-run)
+in `production-01` and use a fresh directory for the experiment.
+`silver-experiment.json` records limits, counts and decisions per source.
+The comparator writes `comparison.json` after verifying equivalence.
+
+```powershell
+uv run --locked python -m scripts.benchmark_silver_year --inputs data/bts-2025 --output data/bts-2025/silver-712-01 --year 2025 --repeat 5
+uv run --locked python -m scripts.compare_silver_years --reference data/bts-2025/production-01 --candidate data/bts-2025/silver-712-01 --output data/bts-2025/silver-712-01/comparison.json
 ```
 
 ## How to reproduce this run

@@ -40,6 +40,13 @@ opens can have an execution ID without a run ID.
   Recovery events identify the interrupted attempt or job by its old ID.
   Their execution ID belongs to the operation that detected the interruption.
 
+When deduplication finishes for a new batch, Gold emits `gold.deduplication`.
+The `index` field reports the direct path (`direct`) or compact index
+(`compact`). The `decision` field explains the choice with `disjoint`,
+`shared_date`, `internal_duplicate` or `incomplete`. The event includes
+coverage time, distinct dates, overlapping pairs, comparisons and bytes
+written to and read from the auxiliary file. Reusing a batch skips this decision.
+
 ## Trace an HTTP request and a queued job
 
 Start the local server in a separate PowerShell terminal. The Uvicorn

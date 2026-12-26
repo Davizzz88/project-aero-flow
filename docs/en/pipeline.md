@@ -23,7 +23,7 @@ for a writable API. Python callers pass `data_root` explicitly.
 | `logs/aeroflow.jsonl` | Structured events for this data root | Rotates at 5 MiB with three backups |
 | `bronze/.ingest-stage-*/` | Copy and staged metadata | Temporary |
 | `silver/.silver-stage-*/duplicates.sqlite3` | Within-source duplicate index | Temporary |
-| `gold/.silver-stage-*/seen.sqlite3` | Cross-source comparison index | Temporary |
+| `gold/.silver-stage-*/seen.sqlite3` and `rows.bin` | Compact index and exact row values, only when [coverage cannot rule out copies](architecture-decisions.md#06--gold-deduplication) | Temporary |
 | DuckDB connection and views | Query state and aggregates | Session only |
 
 The [catalog](../../src/aeroflow/infrastructure/catalog.py) stores a `file_id`

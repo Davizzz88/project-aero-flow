@@ -26,6 +26,14 @@ Os **conjuntos** de colunas das fontes devem coincidir. A ordem pode variar.
    Assim, uma correção pode aparecer como segundo registro. As contagens
    descrevem observações e não permitem determinar o número de voos únicos.
 
+A [estratégia por lote](architecture-decisions.md#06--deduplicação-da-gold)
+aplica essas regras automaticamente. Se as datas aceitas de cada fonte forem
+disjuntas entre si e a Silver não sinalizar cópias internas, cada registro
+mantém a própria procedência. Nos demais casos, a Gold usa um índice SQLite
+temporário e confirma os valores em `rows.bin`. Os dois arquivos ficam na
+área de preparação e não fazem parte do lote publicado. Uma falha de
+integridade interrompe a publicação.
+
 ## Artefatos do lote
 
 | Arquivo | Conteúdo |

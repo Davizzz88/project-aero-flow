@@ -2,8 +2,7 @@
 
 # Decisões de arquitetura
 
-As decisões 01 a 05 descrevem o pipeline local atual. A
-[decisão 06](#06--deduplicação-da-gold) registra a estratégia experimental para a Gold.
+A [decisão 06](#06--deduplicação-da-gold) explica como a Gold escolhe a estratégia de deduplicação por lote.
 
 [Pipeline](pipeline.md) · [CLI](cli.md) · [API REST](api.md) · [Contrato de Gold](gold-contract.md) · [Validação trimestral](multi-month-validation.md) · [CI](ci.md) · [Observabilidade](observability.md)
 
@@ -127,11 +126,9 @@ superestimaria a perda.
 
 ## 06 · Deduplicação da Gold
 
-**Decisão experimental.** Testar primeiro a cobertura temporal (6) e usar o
-índice compacto com confirmação exata (3) quando houver possibilidade de
-cópias. Manter o particionamento mensal (7) como investigação separada.
-A [implementação atual](../../src/aeroflow/gold/prepare.py) continua usando
-SQLite com a chave `(hash, raw)` em cada lote novo.
+**Decisão.** A [Gold](../../src/aeroflow/gold/dedup.py) verifica a cobertura
+de datas (6) e usa o índice compacto com confirmação exata (3) quando há
+possibilidade de cópias. O particionamento mensal (7) segue em avaliação.
 
 No [benchmark anual](annual-benchmark.md#como-interpretar-os-experimentos),
 a Gold consumiu 91,69% do tempo inicial. Ela indexou 7.001.619 linhas e não
@@ -140,12 +137,12 @@ suas datas são disjuntas e a Silver não indicou duplicatas internas.
 
 ### Escolha por lote
 
-Manter a escolha dentro de `prepare_gold`, depois de verificar as fontes,
+A função [prepare_gold](../../src/aeroflow/gold/prepare.py) decide após verificar as fontes,
 consolidar seleções repetidas e verificar se já existe um lote reutilizável.
 CLI, API e Python continuam chamando o mesmo pipeline. Nenhum parâmetro ou
 passo manual adicional é necessário.
 
-| Condição | Comportamento a testar |
+| Condição | Comportamento |
 | --- | --- |
 | Já existe um lote válido com a mesma identidade | Reutilizar o lote verificado. |
 | Datas disjuntas entre fontes, sem alertas internos no manifesto e nas linhas da Silver | Cada linha aceita mantém o próprio arquivo e posição. Dispensar o índice. |
@@ -171,33 +168,22 @@ versionado, atualizar os leitores e preservar partições usadas por lotes antig
 Reavaliar essa escolha quando houver medições de atualizações frequentes
 incluindo publicação, recuperação após falha e leitura de lotes anteriores.
 
-### Resultado da comparação
+### Evidências e limites
 
 Na [comparação das três configurações](annual-benchmark.md#comparação-das-três-configurações),
-a alternativa C reduziu o tempo em relação a B nos 24 pares com cópias.
-As duas dispensam o índice quando a cobertura permite. O custo adicional
-de manter o arquivo auxiliar se justifica nos cenários com sobreposição
-testados.
+C superou B nos 24 pares com cópias. Ambas dispensam o índice quando a
+cobertura permite. O custo do arquivo auxiliar se justificou nos cenários
+com sobreposição testados.
 
-Na [validação anual de C](annual-benchmark.md#validação-anual-da-configuração-c),
-a cobertura dispensou o índice nos 12 arquivos de 2025. O pipeline passou
-de 2 h 32 min 16 s para 15 min 24 s e preservou os hashes dos três Parquets.
-O pico de RAM amostrado subiu 75,71 MB. O lote anual não mede o desempenho
-do caminho compacto em grande escala. Os [testes do experimento](../../tests/test_benchmark_year.py)
-exercitam esse caminho com sobreposição e interrupção. A mudança permanece
-restrita ao benchmark.
+Na [rodada anual integrada](annual-benchmark.md#validação-anual-da-configuração-c),
+a Gold dispensou o índice nos 12 arquivos de 2025. O pipeline passou de
+2 h 32 min 16 s para 15 min 30 s e preservou os hashes dos três Parquets.
+O pico de RAM amostrado subiu 65,77 MB. O lote anual não mede o desempenho
+do índice compacto em grande escala.
 
-### Critérios para adoção
-
-1. Comparar no mesmo hardware o SQLite atual, a cobertura com SQLite atual
-   e a cobertura com índice compacto. Alternar a ordem e usar entradas
-   idênticas. Medir tempo, pico de memória e espaço temporário total.
-2. Exigir equivalência de fatos, linhagem, quarentena, contagens por fonte e
-   indicadores. Incluir colunas reordenadas, chaves candidatas repetidas,
-   duplicatas internas e entre fontes, datas comuns sem cópias, fontes com
-   vários meses, linhas em quarentena e candidatos distintos com o mesmo
-   hash simulado. Testar interrupções antes da publicação.
-3. Repetir o ano em uma raiz nova para medir o pipeline completo. Medir a
-   reutilização separadamente. Se o índice compacto não trouxer ganho
-   reproduzível nos casos com sobreposição, manter o SQLite atual nesse caminho.
-   Qualquer divergência de conteúdo ou linhagem impede a adoção.
+Os [testes de equivalência](../../tests/test_benchmark_gold_dedup.py) comparam
+o resultado com a chave original `(hash, raw)` do SQLite. Incluem datas
+comuns sem cópias, duplicatas internas e entre fontes, colunas reordenadas
+e quarentena. Outros casos exercitam colisões simuladas e
+[recuperação após falha](../../tests/test_benchmark_year.py). A escolha aparece
+nos [logs](observability.md) e não altera a identidade do lote.

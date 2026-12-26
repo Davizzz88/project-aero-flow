@@ -2,8 +2,7 @@
 
 # Architecture decisions
 
-Decisions 01 through 05 describe the current local pipeline.
-[Decision 06](#06--gold-deduplication) records the experimental Gold strategy.
+[Decision 06](#06--gold-deduplication) explains how Gold chooses a deduplication strategy per batch.
 
 [Pipeline](pipeline.md) · [CLI](cli.md) · [REST API](api.md) · [Gold contract](gold-contract.md) · [Quarterly validation](multi-month-validation.md) · [CI](ci.md) · [Observability](observability.md)
 
@@ -113,11 +112,9 @@ several errors. Counting reasons as rejected rows would overstate the loss.
 
 ## 06 · Gold deduplication
 
-**Experimental decision.** Check date coverage (6) first and use the compact
-index with exact confirmation (3) whenever copies are possible. Keep monthly
-partitioning (7) as a separate investigation. The
-[current implementation](../../src/aeroflow/gold/prepare.py) still uses
-SQLite with a `(hash, raw)` key for every new batch.
+**Decision.** [Gold](../../src/aeroflow/gold/dedup.py) checks date coverage
+(6) and uses the compact index with exact confirmation (3) whenever copies
+are possible. Monthly partitioning (7) remains under evaluation.
 
 In the [annual benchmark](annual-benchmark.md#interpreting-the-experiments),
 Gold accounted for 91.69% of initial runtime. It indexed 7,001,619 rows and
@@ -126,12 +123,12 @@ their dates are disjoint and Silver flagged no internal duplicates.
 
 ### Choosing a path per batch
 
-Keep the choice inside `prepare_gold`, after verifying sources, consolidating
+[prepare_gold](../../src/aeroflow/gold/prepare.py) chooses after verifying sources, consolidating
 repeated selections and checking for a reusable batch. CLI, API and Python
 continue to call the same pipeline. No additional parameter or manual step
 is required.
 
-| Condition | Behavior to test |
+| Condition | Behavior |
 | --- | --- |
 | A valid batch with the same identity already exists | Reuse the verified batch. |
 | Disjoint dates across sources and no internal flags in Silver manifests or rows | Each accepted row retains its own source and position. Skip the index. |
@@ -157,32 +154,21 @@ updated readers and retention of partitions used by older batches. Revisit
 this choice after measuring frequent updates including publication, failure
 recovery and reads of earlier batches.
 
-### Comparison result
+### Evidence and limits
 
 In the [three-way comparison](annual-benchmark.md#comparing-the-three-configurations),
-configuration C reduced runtime relative to B in all 24 pairs with copies.
-Both skip the index when coverage permits. The benefit justifies managing
-the extra file in the overlapping scenarios tested.
+C beat B in all 24 pairs with copies. Both skip the index when coverage
+allows it. The auxiliary file justified its cost on the overlapping samples.
 
-In the [annual validation of C](annual-benchmark.md#annual-validation-of-configuration-c),
-coverage allowed all 12 files from 2025 to skip the index. Pipeline runtime
-fell from 2 h 32 min 16 s to 15 min 24 s with identical checksums for all
-three Parquet files. Sampled peak RSS rose by 75.71 MB. The annual batch
-does not measure compact lookup performance at scale. The
-[experiment tests](../../tests/test_benchmark_year.py) exercise this path
-with overlap and interruption. The change remains confined to the benchmark.
+In the [integrated annual run](annual-benchmark.md#annual-validation-of-configuration-c),
+Gold skipped the index for all 12 files from 2025. Pipeline runtime fell
+from 2 h 32 min 16 s to 15 min 30 s with identical checksums for all three
+Parquet files. Sampled peak RSS rose by 65.77 MB. The annual batch does
+not measure compact index performance at scale.
 
-### Adoption criteria
-
-1. Compare current SQLite, coverage with current SQLite and coverage with the
-   compact index on the same hardware. Alternate order and use identical
-   inputs. Measure elapsed time, peak memory and total temporary storage.
-2. Require equivalent facts, lineage, quarantine, per-source counts and
-   metrics. Include reordered columns, repeated candidate keys, internal
-   and cross-source duplicates, shared dates without copies, sources spanning
-   multiple months, quarantined rows and distinct candidates with the same
-   simulated hash. Test interruptions before publication.
-3. Repeat the year in a fresh root to time the complete pipeline. Measure
-   reuse separately. If the compact index yields no reproducible benefit
-   on overlapping inputs, keep current SQLite for that path. Any difference
-   in content or lineage blocks adoption.
+[Equivalence tests](../../tests/test_benchmark_gold_dedup.py) compare the result
+with the original SQLite key `(hash, raw)`. They cover shared dates without
+copies, duplicates within and across sources, reordered columns and quarantine.
+Other cases exercise simulated collisions and
+[recovery after failure](../../tests/test_benchmark_year.py). The decision appears
+in the [logs](observability.md) and leaves the batch identity unchanged.

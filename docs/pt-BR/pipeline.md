@@ -24,7 +24,7 @@ com o mesmo diretório. Em Python, passe `data_root` explicitamente.
 | `logs/aeroflow.jsonl` | Eventos estruturados desta raiz de dados | Rotação em 5 MiB com três cópias anteriores |
 | `bronze/.ingest-stage-*/` | Cópia e metadados em preparação | Temporária |
 | `silver/.silver-stage-*/duplicates.sqlite3` | Índice de duplicatas na própria fonte | Temporária |
-| `gold/.silver-stage-*/seen.sqlite3` | Índice para comparação entre fontes | Temporária |
+| `gold/.silver-stage-*/seen.sqlite3` e `rows.bin` | Índice compacto e valores das linhas, apenas quando [a cobertura não descarta cópias](architecture-decisions.md#06--deduplicação-da-gold) | Temporária |
 | Conexão e visões do DuckDB | Estado das consultas e agregações | Apenas durante a sessão |
 
 O [catálogo](../../src/aeroflow/infrastructure/catalog.py) armazena como `file_id`

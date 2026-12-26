@@ -41,6 +41,14 @@ da abertura do histórico pode ter ID de execução sem ID de tentativa.
   Os eventos de recuperação identificam a tentativa ou tarefa interrompida
   pelo ID anterior. O ID de execução pertence à operação que detectou a interrupção.
 
+Ao concluir a deduplicação de um lote novo, a Gold emite `gold.deduplication`.
+O campo `index` mostra o caminho direto (`direct`) ou o índice compacto
+(`compact`). O campo `decision` indica datas disjuntas (`disjoint`), data
+compartilhada (`shared_date`), duplicata interna (`internal_duplicate`) ou
+evidência insuficiente (`incomplete`). O evento registra o tempo da verificação,
+as datas distintas, os pares com sobreposição, as comparações e os bytes
+gravados e lidos no arquivo auxiliar. Reutilizar um lote dispensa essa decisão.
+
 ## Rastrear uma requisição HTTP e uma tarefa na fila
 
 Inicie o servidor local em outro terminal PowerShell. As opções do Uvicorn

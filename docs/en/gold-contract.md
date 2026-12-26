@@ -25,6 +25,13 @@ source. Source column **sets** must match. Column order may differ.
    second record. Counts describe observations and cannot establish the
    number of unique flights.
 
+The [batch strategy](architecture-decisions.md#06--gold-deduplication) applies
+these rules automatically. If accepted dates are disjoint across sources
+and Silver flags no internal copies, each row retains its own provenance.
+Otherwise Gold uses a temporary SQLite index and confirms values in
+`rows.bin`. Both files stay in staging and are excluded from the published
+batch. An integrity failure stops publication.
+
 ## Batch artifacts
 
 | File | Contents |

@@ -530,12 +530,12 @@ const inventory = [
   [
     4,
     1,
-    t("Deduplication index", "Índice de deduplicação"),
-    "data/gold/.silver-stage-{run_id}/seen.sqlite3",
-    "prepare_gold",
+    t("Compact index", "Índice compacto"),
+    "data/gold/.silver-stage-{run_id}/ · seen.sqlite3 · rows.bin",
+    "prepare_gold · batch_index",
     t(
-      "Compares rows across sources. Gold uses the same staging prefix as Silver and removes the index before publishing.",
-      "Compara linhas de todas as fontes. O Gold usa o mesmo prefixo de preparação do Silver. O índice é removido antes de publicar.",
+      "Gold skips both files when dates are disjoint and Silver flags no internal copies. Otherwise it indexes candidates by hash, compares complete rows and removes both files before publication.",
+      "A Gold dispensa os dois arquivos quando as datas são disjuntas e a Silver não sinaliza cópias internas. Nos demais casos, localiza candidatos pelo hash, compara as linhas completas e remove os dois arquivos antes de publicar.",
     ),
   ],
   [

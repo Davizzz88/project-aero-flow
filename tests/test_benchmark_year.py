@@ -1,6 +1,8 @@
 import csv
 import json
+import sqlite3
 from calendar import monthrange
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -9,8 +11,10 @@ from aeroflow.gold import dedup, prepare
 from aeroflow.infrastructure.observability import listen
 from aeroflow.pipeline import run_pipeline_many
 from aeroflow.validation.profile import FLIGHT_COLUMNS
+from scripts import benchmark_silver_year as integrated
 from scripts.benchmark_year import STEM, benchmark, inputs_for_year
 from scripts.compare_gold_years import compare
+from scripts.compare_silver_years import compare_years, verify_layers
 
 
 def make_year(directory: Path, *, omit_leap_day: bool = False) -> None:
@@ -76,6 +80,43 @@ def test_annual_benchmark_requires_all_files_before_writing(tmp_path):
     with pytest.raises(FileNotFoundError, match="2024_1.csv"):
         benchmark(tmp_path, output, 2024, 1)
     assert not output.exists()
+
+
+def test_integrated_year_verifies_silver_journals_artifacts_and_catalog(tmp_path):
+    make_year(tmp_path)
+    reference, candidate = tmp_path / "reference", tmp_path / "candidate"
+    benchmark(tmp_path, reference, 2024, 1)
+    integrated.run(tmp_path, candidate, 2024, 1, integrated.Limits(rows=30))
+    report = compare_years(reference, candidate)
+    assert report["silver"]["matching_manifests"] == 12
+    assert report["silver"]["matching_parquets"] == 24
+    assert report["silver"]["spills"] == 7
+    assert report["counts"]["retained"] == 366
+    assert len(report["candidate"]["monthly_silver_seconds"]) == 12
+    with pytest.raises(FileExistsError):
+        integrated.run(tmp_path, candidate, 2024, 1, integrated.Limits())
+
+    manifest = next((candidate / "silver").glob("*-v7/manifest.json"))
+    original = manifest.read_bytes()
+    changed = json.loads(original)
+    changed["counts"]["candidate_key_repeated_rows"] = 1
+    manifest.write_text(json.dumps(changed), encoding="utf-8")
+    with pytest.raises(ValueError, match="Silver manifests differ"):
+        compare_years(reference, candidate)
+    manifest.write_bytes(original)
+
+    with closing(
+        sqlite3.connect(candidate / "silver" / "ingestion_runs.sqlite3")
+    ) as db:
+        db.execute("UPDATE runs SET status='failed' WHERE rowid=1")
+        db.commit()
+    with pytest.raises(ValueError, match="journal"):
+        verify_layers(candidate)
+    with closing(sqlite3.connect(reference / "catalog.sqlite3")) as db:
+        db.execute("UPDATE execution_stages SET input_rows=0 WHERE stage='silver'")
+        db.commit()
+    with pytest.raises(ValueError, match="Catalog"):
+        verify_layers(reference)
 
 
 def test_independent_years_match_without_opening_an_index(tmp_path, monkeypatch):

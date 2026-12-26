@@ -6,6 +6,7 @@ import multiprocessing
 import os
 import platform
 import sqlite3
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import closing, nullcontext
 from itertools import batched, islice
@@ -75,23 +76,40 @@ def reference(path: Path, root: Path, limit: int | None) -> Source:
     return Source(path, manifest["counts"], manifest["artifacts_sha256"])
 
 
-def prototype(source: Source, root: Path, variant: Variant) -> None:
-    digest = verify_bronze(source.path)
-    counts = dict.fromkeys(source.counts, 0)
+type RowIndex = SQLiteIndex | SetIndex
+
+
+def write_rows(
+    source: Path,
+    root: Path,
+    digest: str,
+    variant: Variant,
+    select_index: Callable[[int, int], RowIndex],
+    *,
+    batch_size: int = 10_000,
+    progress: Callable[[int, int], None] | None = None,
+) -> dict[str, int]:
+    """Shared experimental writer for isolated and integrated measurements."""
+    counts = dict.fromkeys(
+        (
+            "input",
+            "silver",
+            "quarantine",
+            "exact_duplicate_rows",
+            "candidate_key_eligible",
+            "candidate_key_repeated_rows",
+        ),
+        0,
+    )
     with (
-        source.path.open(encoding="utf-8-sig", newline="") as stream,
+        source.open(encoding="utf-8-sig", newline="") as stream,
         pq.ParquetWriter(root / "silver.parquet", SILVER_SCHEMA) as accepted,
         pq.ParquetWriter(root / "quarantine.parquet", QUARANTINE_SCHEMA) as rejected,
-        (
-            nullcontext(None)
-            if variant.storage == "sets"
-            else closing(sqlite3.connect(root / "duplicates.sqlite3"))
-        ) as db,
     ):
-        index = SetIndex() if db is None else SQLiteIndex(db, variant.storage)
         reader = csv.reader(stream, strict=True)
         header = read_flight_header(reader)
-        for block in batched(reader, 10000):
+        for block in batched(reader, batch_size):
+            index = select_index(counts["input"], len(block))
             good: list[dict[str, Any]] = []
             bad: list[dict[str, Any]] = []
             for row_hash, key, record in transform(
@@ -121,6 +139,20 @@ def prototype(source: Source, root: Path, variant: Variant) -> None:
                 rejected.write_table(
                     pa.Table.from_pylist(bad, schema=QUARANTINE_SCHEMA)
                 )
+            if progress is not None:
+                progress(counts["input"], counts["quarantine"])
+    return counts
+
+
+def prototype(source: Source, root: Path, variant: Variant) -> None:
+    digest = verify_bronze(source.path)
+    with (
+        nullcontext(None)
+        if variant.storage == "sets"
+        else closing(sqlite3.connect(root / "duplicates.sqlite3"))
+    ) as db:
+        index = SetIndex() if db is None else SQLiteIndex(db, variant.storage)
+        counts = write_rows(source.path, root, digest, variant, lambda *_: index)
     if verify_bronze(source.path) != digest or counts != source.counts:
         raise ValueError("Silver input or counts differ")
     hashes = {

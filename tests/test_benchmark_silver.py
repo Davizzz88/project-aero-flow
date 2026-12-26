@@ -1,15 +1,21 @@
 import csv
 import json
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
 from statistics import median
 
 import pytest
 
 from aeroflow.ingestion.local import ingest_local
+from aeroflow.validation import silver
 from aeroflow.validation.profile import FLIGHT_COLUMNS
 from aeroflow.validation.silver import build_silver
 from scripts import benchmark_silver as bench
 from scripts import benchmark_silver_indexes as indexes
 from scripts import benchmark_silver_variants as variants
+from scripts import benchmark_silver_year as integrated
 from scripts.silver_variants import arrow_minutes, minutes, transform
 
 
@@ -251,3 +257,133 @@ def test_short_source_aborts_before_writing_summary(sample, tmp_path):
     with pytest.raises(ValueError, match="exceeds available"):
         variants.benchmark([source], out, ["fast"], [1], 1, rows=7)
     assert not list(out.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("limits", "reason"),
+    [
+        (integrated.Limits(), "none"),
+        (integrated.Limits(rows=2), "rows"),
+        (integrated.Limits(rss_mib=1), "rss"),
+    ],
+)
+def test_integrated_spill_preserves_cross_block_flags_and_replay(
+    sample, tmp_path, limits, reason
+):
+    source, _ = sample
+    root = tmp_path / "experiment"
+    original = silver._build_batch
+    with integrated.experiment(root, limits) as builds:
+        reference = build_silver(source, tmp_path / "control", batch_size=2)
+        assert not builds
+        batch = build_silver(source, root / "silver", batch_size=2)
+        assert build_silver(source, root / "silver", batch_size=2) == batch
+    assert silver._build_batch is original
+    assert [b["spill_reason"] for b in builds] == [reason]
+    expected, actual = [
+        silver.verify_silver(path, source.stem) for path in (reference, batch)
+    ]
+    for manifest in (expected, actual):
+        manifest.pop("created_at_utc")
+    assert expected == actual
+    assert sorted(p.name for p in batch.iterdir()) == [
+        "manifest.json",
+        "quarantine.parquet",
+        "silver.parquet",
+    ]
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_integrated_recovery_around_publication(sample, tmp_path, after):
+    source, control = sample
+    root = tmp_path / "interrupted"
+    code = """
+import os,sys
+from pathlib import Path
+from scripts import benchmark_silver_year as candidate
+from aeroflow.validation.silver import build_silver
+source,root=Path(sys.argv[1]),Path(sys.argv[2])
+publish=candidate.publish_directory
+def interrupt(stage,destination):
+    if sys.argv[3]=="True":
+        publish(stage,destination)
+    os._exit(9)
+candidate.publish_directory=interrupt
+with candidate.experiment(root,candidate.Limits()):
+    build_silver(source,root/"silver")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(source), str(root), str(after)], check=False
+    )
+    assert result.returncode == 9
+    folder = root / "silver"
+    assert (folder / control.name).exists() == after
+    with integrated.experiment(root, integrated.Limits()) as builds:
+        batch = build_silver(source, folder)
+    assert len(builds) == int(not after)
+    assert not list(folder.glob(".silver-stage-*"))
+    with closing(sqlite3.connect(folder / "ingestion_runs.sqlite3")) as db:
+        assert db.execute("SELECT status FROM runs ORDER BY rowid").fetchall() == [
+            ("interrupted",),
+            ("succeeded",),
+        ]
+    assert (
+        silver.verify_silver(batch, source.stem)["artifacts_sha256"]
+        == silver.verify_silver(control, source.stem)["artifacts_sha256"]
+    )
+
+
+def test_integrated_failure_after_spill_releases_database_and_restores_writer(
+    sample, tmp_path, monkeypatch
+):
+    source, _ = sample
+    root = tmp_path / "failure"
+    original = silver._build_batch
+
+    def fail(*args):
+        raise OSError("Interrupted lookup")
+
+    with monkeypatch.context() as changes:
+        changes.setattr(indexes.SQLiteIndex, "check", fail)
+        with (
+            pytest.raises(OSError, match="Interrupted lookup"),
+            integrated.experiment(root, integrated.Limits(rows=2)),
+        ):
+            build_silver(source, root / "silver", batch_size=2)
+    assert silver._build_batch is original
+    assert not any(p.is_dir() for p in (root / "silver").iterdir())
+    with integrated.experiment(root, integrated.Limits(rows=2)):
+        result = build_silver(source, root / "silver", batch_size=2)
+    assert silver.verify_silver(result, source.stem)["counts"]["input"] == 6
+    with closing(sqlite3.connect(root / "silver" / "ingestion_runs.sqlite3")) as db:
+        assert db.execute("SELECT status FROM runs ORDER BY rowid").fetchall() == [
+            ("failed",),
+            ("succeeded",),
+        ]
+
+
+@pytest.mark.parametrize("limits", [{"rows": 0}, {"rss_mib": -1}])
+def test_invalid_memory_limits_are_rejected(limits):
+    with pytest.raises(ValueError, match="positive"):
+        integrated.Limits(**limits)
+
+
+def test_integrated_rejects_changes_before_publish(sample, tmp_path, monkeypatch):
+    source, _ = sample
+    root = tmp_path / "changed"
+    writer = integrated.write_rows
+
+    def change_bronze(*args, **kwargs):
+        counts = writer(*args, **kwargs)
+        with source.open("ab") as stream:
+            stream.write(b"changed\n")
+        return counts
+
+    monkeypatch.setattr(integrated, "write_rows", change_bronze)
+    with (
+        integrated.experiment(root, integrated.Limits()) as builds,
+        pytest.raises(ValueError, match="Bronze object changed"),
+    ):
+        build_silver(source, root / "silver")
+    assert not builds
+    assert not any(p.is_dir() for p in (root / "silver").iterdir())

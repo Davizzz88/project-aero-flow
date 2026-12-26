@@ -19,6 +19,10 @@ da deduplicação. O comando `aeroflow benchmark` mede consultas em um lote pron
 Os [ensaios de escala da Silver](#memória-escala-e-paralelismo) cobrem arquivos
 grandes, migração para SQLite e a rodada anual com três processos de trabalho.
 
+A [homologação da candidata sequencial](#homologação-da-candidata-sequencial)
+levou **7 min 01 s**. O [diagnóstico final das consultas](#diagnóstico-final-das-consultas)
+explica a verificação de unicidade usada apenas no experimento.
+
 ## Validação anual da configuração C
 
 A referência A indexava cada linha no SQLite. O experimento C testou a escolha
@@ -997,6 +1001,150 @@ uv run --locked python -m scripts.compare_silver_years --reference data/bts-2025
 $batch = (Get-Content data/bts-2025/parallel-713-01/comparison.json -Raw | ConvertFrom-Json).batch_id
 uv run --locked python -m scripts.benchmark_memory --batch "data/bts-2025/parallel-713-01/gold/${batch}-v2" --repeat 5 --output data/bts-2025/parallel-713-01/memory-queries.json
 ```
+
+## Diagnóstico final das consultas
+
+### Uma rodada, três alternativas
+
+O [ensaio isolado](../../scripts/benchmark_query_options.py) executou uma
+consulta por combinação de dimensão e configuração, em 16 processos novos
+e sequenciais. A ordem das configurações girou a cada dimensão. O lote
+`parallel-713-01` tem os mesmos Parquets Gold da referência original.
+Comparamos o hash da serialização de todas as linhas e campos ordenados
+por nome. Os resultados coincidiram nas quatro dimensões.
+
+| Agrupamento | Consulta atual | Pico da sessão atual | Consulta com chaves únicas | Pico da sessão com chaves únicas |
+| --- | ---: | ---: | ---: | ---: |
+| Geral | 3,09 s | 2.957 MiB | 1,02 s | 1.527 MiB |
+| Mês | 3,44 s | 3.138 MiB | 0,88 s | 1.473 MiB |
+| Companhia | 3,42 s | 3.236 MiB | 0,82 s | 1.432 MiB |
+| Rota | 3,75 s | 3.359 MiB | 0,95 s | 1.670 MiB |
+
+A tabela acima cronometra a consulta após abrir a sessão. Abaixo, o tempo
+soma as quatro sessões, incluindo a verificação dos arquivos, a preparação
+da conexão, a consulta com perfil do DuckDB e o fechamento. O pico é o maior
+RSS amostrado entre elas. A coluna temporária usa o perfil do DuckDB.
+
+| Configuração | Quatro sessões | Pico RSS | Pico temporário |
+| --- | ---: | ---: | ---: |
+| Atual | 17,89 s | 3.359 MiB | 0 MiB |
+| Duas threads | 23,06 s | 3.627 MiB | 0 MiB |
+| Limite de 1 GB no DuckDB | 27,38 s | 2.343 MiB | 3.279 MiB |
+| **Verificação de unicidade** | **10,12 s** | **1.670 MiB** | **0 MiB** |
+
+### Por que a verificação funcionou
+
+A [visão de linhagem](../../src/aeroflow/gold/lineage.py) calcula
+`row_number()` por chave candidata, ordenando por retenção, origem e linha.
+O operador `WINDOW` teve o maior tempo acumulado nos quatro perfis atuais.
+A soma por operador inclui trabalho simultâneo de várias threads. Os perfis
+não permitem atribuir todo o RSS a um operador ou concluir que há vazamento.
+
+A candidata verifica a existência de grupos com mais de uma linha na
+linhagem completa antes de aplicar filtros. A verificação levou de 0,59 a
+0,71 s por conexão. Com no máximo uma linha por grupo, a posição é sempre 1.
+Nesse caso, a conexão usa uma visão com essa constante e o plano dispensa
+`WINDOW`. Qualquer repetição, inclusive duas chaves nulas, mantém o cálculo
+original para o lote inteiro. Nenhuma linha é removida pela verificação.
+A decisão vale apenas para a conexão e pressupõe o lote imutável durante a
+sessão. Lotes com repetições pagam a verificação adicional.
+
+Escolhemos a verificação de unicidade para a candidata. O limite de memória
+do DuckDB gerou escrita temporária e o processo ainda ultrapassou 1 GB.
+Duas threads pioraram o tempo e o maior pico. Encerramos a investigação
+com essas três alternativas.
+
+## Homologação da candidata sequencial
+
+O [executor isolado](../../scripts/benchmark_candidate.py) usa a Gold C e
+reaproveita o [gravador experimental](../../scripts/benchmark_silver_year.py)
+da Silver. As alternativas 5, 6 e 7 combinam conjuntos em memória, conversões
+com retorno às regras v7 e reutilização do codificador JSON. Antes de cada
+bloco, o gravador migra para SQLite se o próximo bloco ultrapassar 700.000
+linhas ou se o processo atingir 512 MiB. Os ensaios de escala acima exercitam
+os dois gatilhos. O paralelismo entre arquivos ficou fora da candidata.
+
+A configuração analítica é temporária e restrita à Gold da rodada.
+Os módulos da aplicação permanecem inalterados. O benchmark, o perfil e o
+comparador compartilham a mesma lista de agrupamentos. A referência original
+usa o cálculo analítico sem o atalho.
+
+### Resultado anual de 2025
+
+| Medida | Original A | Produção com Gold C | Candidata sequencial |
+| --- | ---: | ---: | ---: |
+| Primeira carga | 9.136,09 s | 929,81 s | **421,30 s** |
+| Bronze | 5,98 s | 6,57 s | 6,06 s |
+| Silver | 752,08 s | 784,81 s | 271,70 s |
+| Gold | 8.377,06 s | 137,50 s | 142,68 s |
+| CPU do processo | 1.653,56 s | 919,11 s | 419,56 s |
+| Pico RSS da carga | 325,76 MiB | 388,48 MiB | 523,31 MiB |
+| Leitura do processo | 328,22 GB | 118,78 GB | 34,26 GB |
+| Escrita do processo | 172,59 GB | 74,05 GB | 5,11 GB |
+| Repetição | 19,21 s | 15,61 s | 15,94 s |
+| Auditoria posterior | 14,07 s | 13,51 s | 4,83 s |
+
+A carga processou **16.619 linhas/s**. Cumpriu as metas de até 600 s
+e redução superior a 90% sobre A. O tempo caiu **95,39%** sobre A e
+**54,69%** sobre a produção com Gold C. O pico RSS da carga aumentou.
+A execução levou 4,55% a mais que o ensaio sequencial anterior de
+402,97 s. Cada configuração foi medida uma vez, em horários diferentes.
+O atalho analítico entra em ação após a carga.
+
+A carga inclui registro e publicação. Repetição, auditoria e consultas
+têm cronômetros separados. O RSS da carga é amostrado a cada 250 ms.
+Os contadores de E/S medem bytes do processo e podem incluir cache.
+A pasta da candidata ocupou cerca de 5,10 GB, sem contar os CSVs externos.
+Nenhum mês acionou a migração para SQLite.
+
+### Sessão analítica
+
+Cinco consultas por agrupamento, em uma única sessão, levaram **21,01 s**.
+As medianas foram 1,05 s no geral, 0,90 s por mês, 0,87 s por companhia
+e 1,01 s por rota. O pico RSS amostrado a cada 100 ms foi de **1.799,95 MiB**.
+Em relação à sessão anterior de 144,24 s e 4.118,41 MiB, as reduções
+observadas foram 85,44% em tempo e 56,30% no pico. A sessão anterior
+usou processo novo. A atual reutilizou o processo após a auditoria.
+A comparação isolada acima controla melhor essa diferença.
+
+### Integridade e interfaces
+
+O comparador verificou as 12 fontes Bronze, os 12 manifestos Silver
+(exceto a criação), os hashes de 24 Parquets Silver e três Gold, o lote,
+a auditoria dos 365 dias, o catálogo e os diários Silver. Os 7.001.619
+registros foram mantidos. A repetição reutilizou 25 de 25 etapas.
+A comparação em Python conferiu os 6.965 resultados, campo por campo,
+incluindo 12 meses, 14 companhias, 6.938 rotas e o resumo geral.
+
+A CLI executou `report --group-by month` pelo ponto de entrada Python.
+O cliente de teste do FastAPI consultou `GET /api/v1/delays?group_by=month`
+no lote pronto. As duas respostas coincidiram com os 12 resultados mensais
+da auditoria. A carga anual ocorreu em Python, uma única vez. Os testes
+de interfaces não medem latência de rede.
+
+A candidata atingiu os critérios de desempenho e equivalência neste ambiente.
+A adoção em produção é uma decisão separada. O paralelismo continua no
+backlog. A investigação de desempenho termina aqui.
+
+### Reprodução da homologação
+
+Usamos `annual-01` como referência histórica e o lote de `parallel-713-01`
+para os perfis. É possível usar uma referência local completa com os mesmos
+dados e ambiente. Nesse caso, interprete os ganhos em relação à versão
+que gerou essa referência. Escolha novas pastas de saída.
+
+```powershell
+$root = "data/bts-2025"
+$batch = (Get-Content "$root/parallel-713-01/comparison.json" -Raw | ConvertFrom-Json).batch_id
+uv run --locked python -m scripts.benchmark_query_options --batch "$root/parallel-713-01/gold/${batch}-v2" --output "$root/options-714-02"
+uv run --locked python -m scripts.benchmark_candidate --inputs "$root" --reference "$root/annual-01" --output "$root/candidate-716-01" --year 2025 --repeat 5
+```
+
+Os arquivos `fresh.json`, `replay.json`, `audit.json`, `queries.json` e
+`query-memory.json` registram as medições locais. `candidate.json` e
+`comparison.json` registram as decisões por conexão e a equivalência.
+Os booleanos de `interfaces` indicam o uso do atalho. Se houver divergência,
+o executor interrompe a comparação antes de salvar o relatório.
 
 ## Como reproduzir a rodada
 

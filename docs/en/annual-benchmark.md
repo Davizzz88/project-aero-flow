@@ -19,6 +19,10 @@ cost of deduplication. The `aeroflow benchmark` command times queries on an exis
 The [Silver scale tests](#memory-scale-and-parallelism) cover large files,
 SQLite migration and the annual run with three workers.
 
+The [sequential candidate validation](#sequential-candidate-validation)
+took **7 min 01 s**. The [final query diagnosis](#final-query-diagnosis)
+explains the uniqueness check used only in the experiment.
+
 ## Annual validation of configuration C
 
 Reference A indexed every row in SQLite. Experiment C tested date coverage
@@ -984,6 +988,148 @@ uv run --locked python -m scripts.compare_silver_years --reference data/bts-2025
 $batch = (Get-Content data/bts-2025/parallel-713-01/comparison.json -Raw | ConvertFrom-Json).batch_id
 uv run --locked python -m scripts.benchmark_memory --batch "data/bts-2025/parallel-713-01/gold/${batch}-v2" --repeat 5 --output data/bts-2025/parallel-713-01/memory-queries.json
 ```
+
+## Final query diagnosis
+
+### One pass, three alternatives
+
+The [isolated benchmark](../../scripts/benchmark_query_options.py) ran one
+query per dimension and configuration in 16 fresh processes, one at a time.
+Configuration order rotated by dimension. The `parallel-713-01` batch has
+the same Gold Parquet files as the original reference. We compared checksums
+of all serialized rows with fields sorted by name. Results matched for all
+four dimensions.
+
+| Grouping | Current query | Current session peak | Unique-key query | Unique-key session peak |
+| --- | ---: | ---: | ---: | ---: |
+| Overall | 3.09 s | 2,957 MiB | 1.02 s | 1,527 MiB |
+| Month | 3.44 s | 3,138 MiB | 0.88 s | 1,473 MiB |
+| Carrier | 3.42 s | 3,236 MiB | 0.82 s | 1,432 MiB |
+| Route | 3.75 s | 3,359 MiB | 0.95 s | 1,670 MiB |
+
+The table above times each query after session setup. Below, the time sums
+four sessions including file verification, connection setup, query execution
+with DuckDB profiling and shutdown. Peak RSS is the largest sample across
+the four sessions. Temporary storage comes from the DuckDB profile.
+
+| Configuration | Four sessions | Peak RSS | Peak temporary storage |
+| --- | ---: | ---: | ---: |
+| Current | 17.89 s | 3,359 MiB | 0 MiB |
+| Two threads | 23.06 s | 3,627 MiB | 0 MiB |
+| DuckDB memory limit of 1 GB | 27.38 s | 2,343 MiB | 3,279 MiB |
+| **Uniqueness check** | **10.12 s** | **1,670 MiB** | **0 MiB** |
+
+### Why the check worked
+
+The [lineage view](../../src/aeroflow/gold/lineage.py) computes
+`row_number()` by candidate key, ordering by retention, source and row.
+The `WINDOW` operator had the highest cumulative time in all four current
+profiles. Operator totals include concurrent work across threads. These
+profiles cannot attribute all RSS to one operator or establish a leak.
+
+Before filtering, the candidate checks the full lineage for any group with
+more than one row. This took 0.59–0.71 s per connection. When each group has
+at most one row, every position is 1. The connection then uses a view with
+that constant and the plan skips `WINDOW`. Any repetition, including two
+null keys, keeps the original calculation for the entire batch. The check
+never removes rows. Its decision lasts for the connection and assumes an
+immutable batch during the session. Batches with repeated keys pay for the
+additional check.
+
+We selected the uniqueness check for the candidate. Limiting DuckDB memory
+caused temporary writes and process RSS still exceeded 1 GB. Two threads
+increased elapsed time and the largest peak. The investigation ended with
+these three alternatives.
+
+## Sequential candidate validation
+
+The [isolated runner](../../scripts/benchmark_candidate.py) uses Gold C
+and reuses the [experimental Silver writer](../../scripts/benchmark_silver_year.py).
+Options 5, 6 and 7 combine in-memory sets, conversions that fall back to
+v7 rules and JSON encoder reuse. Before each block, the writer migrates to
+SQLite if the next block would exceed 700,000 rows or process RSS reaches
+512 MiB. The scale tests above exercise both triggers. The candidate
+processes files sequentially.
+
+The temporary analytical configuration applies only to this run's Gold
+directory. Application modules remain unchanged. The benchmark, profiler
+and comparator share the same grouping list. The original reference uses
+the unmodified analytical calculation.
+
+### 2025 annual results
+
+| Metric | Original A | Production with Gold C | Sequential candidate |
+| --- | ---: | ---: | ---: |
+| Fresh build | 9,136.09 s | 929.81 s | **421.30 s** |
+| Bronze | 5.98 s | 6.57 s | 6.06 s |
+| Silver | 752.08 s | 784.81 s | 271.70 s |
+| Gold | 8,377.06 s | 137.50 s | 142.68 s |
+| Process CPU | 1,653.56 s | 919.11 s | 419.56 s |
+| Peak build RSS | 325.76 MiB | 388.48 MiB | 523.31 MiB |
+| Process reads | 328.22 GB | 118.78 GB | 34.26 GB |
+| Process writes | 172.59 GB | 74.05 GB | 5.11 GB |
+| Replay | 19.21 s | 15.61 s | 15.94 s |
+| Subsequent audit | 14.07 s | 13.51 s | 4.83 s |
+
+The build processed **16,619 rows/s**. It met the targets of at most
+600 s and a reduction over 90% against A. Runtime fell **95.39%** against A
+and **54.69%** against production with Gold C. Peak build RSS increased.
+The run took 4.55% longer than the previous 402.97 s sequential trial.
+Each configuration ran once at a different time. The analytical shortcut
+takes effect after the build.
+
+The build includes registration and publication. Replay, audit and queries
+are timed separately. Build RSS is sampled every 250 ms. Process I/O
+counters may include cached data. The candidate directory used about
+5.10 GB excluding external CSVs. No month triggered SQLite migration.
+
+### Analytical session
+
+Five queries per grouping in a single session took **21.01 s**. Median
+times were 1.05 s overall, 0.90 s by month, 0.87 s by carrier and 1.01 s
+by route. Peak RSS sampled every 100 ms was **1,799.95 MiB**. Compared
+with the previous 144.24 s and 4,118.41 MiB session, elapsed time fell
+85.44% and peak RSS fell 56.30%. The earlier session used a fresh process.
+The candidate reused the process after the audit. The isolated comparison
+above controls this difference more closely.
+
+### Integrity and interfaces
+
+The comparator checked 12 Bronze sources, 12 Silver manifests (except
+creation time), checksums of 24 Silver and three Gold Parquet files, batch
+identity, the 365-day audit, catalog and Silver journals. All 7,001,619
+records were retained. Replay reused 25 of 25 stages. Python compared
+6,965 results field by field, covering 12 months, 14 carriers, 6,938 routes
+and the overall summary.
+
+The CLI ran `report --group-by month` through the Python entry point.
+The FastAPI test client called `GET /api/v1/delays?group_by=month` on the
+published batch. Both responses matched all 12 monthly audit results.
+The annual build ran once in Python. Interface checks exclude network latency.
+
+The candidate met the performance and equivalence criteria in this environment.
+Production adoption remains a separate decision. Parallelism stays in the
+backlog. This concludes the performance investigation.
+
+### Reproducing the validation
+
+We used the historical `annual-01` reference and the `parallel-713-01` batch
+for profiling. A complete local reference with the same data and environment
+can be substituted. In that case, interpret gains against the version that
+built that reference. Use new output directories.
+
+```powershell
+$root = "data/bts-2025"
+$batch = (Get-Content "$root/parallel-713-01/comparison.json" -Raw | ConvertFrom-Json).batch_id
+uv run --locked python -m scripts.benchmark_query_options --batch "$root/parallel-713-01/gold/${batch}-v2" --output "$root/options-714-02"
+uv run --locked python -m scripts.benchmark_candidate --inputs "$root" --reference "$root/annual-01" --output "$root/candidate-716-01" --year 2025 --repeat 5
+```
+
+Local measurements are in `fresh.json`, `replay.json`, `audit.json`,
+`queries.json` and `query-memory.json`. Connection decisions and equivalence
+are recorded in `candidate.json` and `comparison.json`. The `interfaces`
+booleans record shortcut use. Any mismatch stops comparison before saving
+the report.
 
 ## How to reproduce this run
 
